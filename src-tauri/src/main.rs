@@ -342,6 +342,18 @@ fn watch(app: AppHandle) {
     }
 }
 
+/// Вікно завжди відкривається посередині екрана і не більше за нього (без панелі завдань).
+fn place(w: &tauri::WebviewWindow) -> tauri::Result<()> {
+    if let Some(m) = w.current_monitor()?.or(w.primary_monitor()?) {
+        let (k, a) = (m.scale_factor(), *m.work_area());
+        let (sw, sh) = (a.size.width as f64, a.size.height as f64);
+        let (ww, wh) = ((1360.0 * k).min(sw * 0.96), (900.0 * k).min(sh * 0.96));
+        w.set_size(tauri::PhysicalSize::new(ww as u32, wh as u32))?;
+        w.set_position(tauri::PhysicalPosition::new(a.position.x + ((sw - ww) / 2.0) as i32, a.position.y + ((sh - wh) / 2.0) as i32))?;
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -355,6 +367,10 @@ fn main() {
                 Err(_) => Config::default(),
             };
             app.manage(App { path, config: Mutex::new(config), ..Default::default() });
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = place(&w);
+                w.show()?;
+            }
             let h = app.handle().clone();
             std::thread::spawn(move || watch(h));
             Ok(())

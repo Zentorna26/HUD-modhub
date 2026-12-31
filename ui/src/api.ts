@@ -27,7 +27,7 @@ export const api = {
 
 const NAMES: Record<string, string> = {
   w_ar_specialcarbine: 'Special Carbine', w_ar_specialcarbine_luxe: 'Special Carbine Luxe', w_ar_specialcarbinemk2: 'Special Carbine Mk II', w_ar_carbinerifle: 'Carbine Rifle', w_ar_carbinerifle_luxe: 'Carbine Rifle Luxe', w_ar_carbineriflemk2: 'Carbine Rifle Mk II',
-  w_ar_assaultrifle: 'Assault Rifle', w_ar_assaultrifle_luxe: 'Assault Rifle Luxe', w_ar_assaultriflemk2: 'Assault Rifle Mk II', w_ar_advancedrifle: 'Advanced Rifle', w_ar_bullpuprifle: 'Bullpup Rifle', w_ar_bullpupriflemk2: 'Bullpup Rifle Mk II', w_ar_musket: 'Musket',
+  w_ar_assaultrifle: 'Assault Rifle', w_ar_assaultrifle_luxe: 'Assault Rifle Luxe', w_ar_assaultriflemk2: 'Assault Rifle Mk II', w_ar_advancedrifle: 'Advanced Rifle', w_ar_bullpuprifle: 'Bullpup Rifle', w_ar_bullpupriflemk2: 'Bullpup Rifle Mk II', w_ar_musket: 'Musket', w_ar_advancedrifle_luxe: 'Advanced Rifle Luxe', w_ar_bullpuprifle_luxe: 'Bullpup Rifle Luxe',
   w_pi_pistol: 'Pistol', w_pi_pistol50: 'Pistol .50', w_pi_combatpistol: 'Combat Pistol', w_pi_heavypistol: 'Heavy Pistol', w_pi_appistol: 'AP Pistol', w_pi_revolver: 'Heavy Revolver', w_pi_vintage_pistol: 'Vintage Pistol', w_pi_sns_pistol: 'SNS Pistol', w_pi_stungun: 'Stun Gun',
   w_sb_microsmg: 'Micro SMG', w_sb_smg: 'SMG', w_sb_assaultsmg: 'Assault SMG', w_sb_gusenberg: 'Gusenberg', w_mg_mg: 'MG', w_mg_combatmg: 'Combat MG', w_mg_minigun: 'Minigun',
   w_sg_pumpshotgun: 'Pump Shotgun', w_sg_sawnoff: 'Sawed-Off Shotgun', w_sg_assaultshotgun: 'Assault Shotgun', w_sg_bullpupshotgun: 'Bullpup Shotgun', w_sg_heavyshotgun: 'Heavy Shotgun',

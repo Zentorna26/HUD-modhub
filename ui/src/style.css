@@ -1,7 +1,14 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-html { background: #0E1513; color-scheme: dark }
+html { background: transparent; color-scheme: dark }
+html, body, #root { height: 100%; overflow: hidden }
+/* Системної рамки немає: форму й межу вікна малюємо самі. */
+.window { position: relative; height: 100%; overflow: hidden; background: #0E1513; border-radius: 16px }
+.window::after { content: ''; position: absolute; inset: 0; z-index: 60; pointer-events: none; border: 1px solid rgba(133,148,144,.35); border-radius: inherit }
+.window.maximized { border-radius: 0 }
+.window.maximized::after { display: none }
+.window:not(.maximized) dialog::backdrop { border-radius: 16px }
 body { @apply font-body text-body-md text-on-surface antialiased select-none }
 .grid-bg { background-image: linear-gradient(to right, rgba(60,74,70,.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(60,74,70,.16) 1px, transparent 1px); background-size: 40px 40px }
 .glow { box-shadow: 0 0 24px rgba(87,241,219,.12) }
@@ -14,5 +21,5 @@ body { @apply font-body text-body-md text-on-surface antialiased select-none }
   .field { @apply w-full px-gutter-md py-gutter-sm rounded-md bg-surface-container-lowest/90 border border-outline-variant text-on-surface text-body-md placeholder:text-outline focus:border-primary focus:ring-0 }
   .check { @apply h-5 w-5 shrink-0 rounded-sm bg-surface-container-lowest border-outline-variant text-primary focus:ring-primary/50 focus:ring-offset-0 }
 }
-::-webkit-scrollbar { width: 10px } ::-webkit-scrollbar-thumb { background: #3C4A46; border-radius: 5px; border: 2px solid #0E1513 }
+::-webkit-scrollbar { width: 10px } ::-webkit-scrollbar-thumb { background: #3C4A46; border-radius: 5px; border: 2px solid #0E1513 } ::-webkit-scrollbar-track { margin: 16px 0 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important } }

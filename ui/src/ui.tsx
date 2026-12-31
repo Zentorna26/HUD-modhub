@@ -10,7 +10,8 @@ import settings from '@material-symbols/svg-400/outlined/settings.svg?raw';
 import sync from '@material-symbols/svg-400/outlined/sync.svg?raw';
 import upload from '@material-symbols/svg-400/outlined/upload.svg?raw';
 import warning from '@material-symbols/svg-400/outlined/warning.svg?raw';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 const ICONS = { add, check, close, delete: deleteI, folder, history, radar, search, settings, sync, upload, warning };
 export type IconName = keyof typeof ICONS;
@@ -49,5 +50,35 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
         {children}
       </div>
     </dialog>
+  );
+}
+
+/** true, коли вікно розгорнуте на весь екран: тоді кути прямі. */
+export function useMaximized() {
+  const [max, setMax] = useState(false);
+  useEffect(() => {
+    const w = getCurrentWindow();
+    const read = () => { w.isMaximized().then(setMax).catch(() => {}); };
+    read();
+    const off = w.onResized(read);
+    return () => { void off.then((f) => f()); };
+  }, []);
+  return max;
+}
+
+export function WindowButtons({ max }: { max: boolean }) {
+  const w = getCurrentWindow();
+  const b = (label: string, go: () => Promise<void>, path: string, hover: string) => (
+    <button key={label} aria-label={label} title={label} onClick={() => void go()} className={`btn w-8 h-8 !rounded-full text-on-surface-variant ${hover}`}>
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+    </button>
+  );
+  const soft = 'hover:bg-surface-container-highest hover:text-on-surface';
+  return (
+    <div className="flex items-center pl-gutter-sm border-l border-outline-variant/70">
+      {b('Згорнути', () => w.minimize(), 'M2 6h8', soft)}
+      {b(max ? 'Зменшити вікно' : 'На весь екран', () => w.toggleMaximize(), max ? 'M4 2h6v6M2 4h6v6H2z' : 'M2 2h8v8H2z', soft)}
+      {b('Закрити програму', () => w.close(), 'M2 2l8 8M10 2l-8 8', 'hover:bg-error-container hover:text-on-error-container')}
+    </div>
   );
 }
