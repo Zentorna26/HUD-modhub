@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paused';
 export type Status = { phase: Phase; text: string; lines: string[] };
 export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean };
+export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
 export type Config = { game: string | null; projects: Project[] };
 export type Weapon = { name: string; archive: string };
 export type Slot = { texture: string; width: number; height: number; inside: string[]; file: boolean };
@@ -11,7 +12,8 @@ export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indi
 export type Scene = { parts: { model: { meshes: Mesh[] }; at: [number, number, number] }[]; textures: Record<string, string> };
 
 export const api = {
-  boot: () => invoke<{ config: Config; running: boolean; status: Record<string, Status> }>('boot'),
+  boot: () => invoke<{ update: Update; config: Config; running: boolean; status: Record<string, Status> }>('boot'),
+  checkUpdate: () => invoke<void>('check_update'),
   detectGame: () => invoke<string | null>('detect_game'),
   setGame: (path: string) => invoke<void>('set_game', { path }),
   scan: (path: string) => invoke<{ weapons: Weapon[]; locked: number }>('scan_weapons', { path }),

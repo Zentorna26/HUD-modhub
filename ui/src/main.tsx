@@ -7,7 +7,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, shortPath, weaponName, type Config, type Project, type Status, type Weapon } from './api';
+import { api, shortPath, weaponName, type Config, type Project, type Status, type Update, type Weapon } from './api';
 import { ProjectScreen } from './Project';
 import './style.css';
 import { Head, Icon, Logo, Modal, Ticks, useMaximized, WindowButtons } from './ui';
@@ -19,6 +19,7 @@ function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
+  const [update, setUpdate] = useState<Update>({ phase: '', version: '', percent: 0, text: '' });
   const [page, setPage] = useState('projects');
   const [making, setMaking] = useState(false);
   const [toast, setToast] = useState<{ m: string; bad: boolean } | null>(null);
@@ -26,13 +27,14 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const max = useMaximized();
   const say = useCallback((m: string, bad = false) => { clearTimeout(timer.current); setToast({ m, bad }); timer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 3500); }, []);
-  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); }).catch((e) => say(String(e), true)); }, [say]);
+  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); setUpdate(b.update); }).catch((e) => say(String(e), true)); }, [say]);
   useEffect(() => {
     reload();
-    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload))];
+    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload))];
     return () => off.forEach((o) => void o.then((f) => f()));
   }, [reload]);
   useEffect(() => { scroller.current?.scrollTo(0, 0); }, [page]);
+  useEffect(() => { if (update.phase === 'error') say(`Не вдалося оновити до ${update.version}: ${update.text}`, true); }, [update.phase, update.version, update.text, say]);
   if (!config) return null;
 
   const cur = config.projects.find((p) => p.id === page);
@@ -56,11 +58,12 @@ function App() {
             </div>
           </nav>
         </header>
-        {page === 'settings' ? <Settings config={config} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+        {page === 'settings' ? <Settings config={config} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
       </div>
+      {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>
@@ -121,7 +124,7 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   );
 }
 
-function Settings({ config, reload, say }: { config: Config; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+function Settings({ config, update, reload, say }: { config: Config; update: Update; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const detect = () => api.detectGame().then((g) => { say(g ? 'Гру знайдено' : 'Не знайшли GTA V. Виберіть папку вручну.', !g); reload(); }).catch((e) => say(String(e), true));
   const pick = async () => { const d = await open({ directory: true }); if (d) api.setGame(d).then(() => { say('Папку гри збережено'); reload(); }).catch((e) => say(String(e), true)); };
   return (
@@ -132,8 +135,25 @@ function Settings({ config, reload, say }: { config: Config; reload: () => void;
         <p className="field font-mono !text-mono-md select-text break-all min-h-[40px]">{config.game ?? 'Grand Theft Auto V'}</p>
         <div className="flex gap-gutter-sm"><button className="btn-2" onClick={detect}><Icon n="radar" />Знайти автоматично</button><button className="btn-2" onClick={pick}><Icon n="folder" />Вибрати папку</button></div>
       </section>
+      <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-lg max-w-3xl">
+        <div className="min-w-0"><h2 className="font-headline text-headline-md">Оновлення</h2><p className="text-on-surface-variant">Версія {version}. {update.phase === 'checking' ? 'Перевіряємо…' : update.phase === 'none' ? 'У вас найновіша.' : update.phase === 'offline' ? 'Не вдалося перевірити: немає зв\'язку з GitHub або реліз недоступний.' : update.phase === 'error' ? `Версію ${update.version} не встановлено.` : 'HUD+ перевіряє їх під час кожного запуску.'}</p></div>
+        <button className="btn-2" disabled={update.phase === 'checking'} onClick={() => void api.checkUpdate()}><Icon n="sync" />Перевірити зараз</button>
+      </section>
       <section className="card flex flex-col gap-gutter-sm p-gutter-lg max-w-3xl"><h2 className="font-headline text-headline-md">Бекапи</h2><p className="text-on-surface-variant">Оригінальні дані лежать поруч з архівом у папці <span className="font-mono text-on-surface">назва.rpf.hudplus</span>. Не видаляйте її, поки скін стоїть у грі, інакше повернути файли буде неможливо.</p></section>
     </main>
+  );
+}
+
+function Updating({ u }: { u: Update }) {
+  return (
+    <div role="alertdialog" aria-label="Оновлення" className="absolute inset-0 z-50 flex items-center justify-center bg-surface-dim/90">
+      <div className="card relative w-full max-w-md !bg-surface-container !border-primary/50 glow flex flex-col items-center gap-gutter-md p-gutter-xl text-center"><Ticks /><Logo />
+        <h2 className="font-headline text-headline-lg">Оновлюємо до {u.version}</h2>
+        <p className="text-on-surface-variant">{u.phase === 'install' ? 'Зараз HUD+ перезапуститься.' : 'Це займе кілька секунд. Проєкти й бекапи залишаться.'}</p>
+        <div role="progressbar" aria-valuenow={u.percent} aria-valuemin={0} aria-valuemax={100} className="w-full h-1.5 rounded-full bg-outline-variant overflow-hidden"><div className="h-full bg-primary transition-[width]" style={{ width: `${u.percent}%` }} /></div>
+        <span className="mono">{u.percent}%</span>
+      </div>
+    </div>
   );
 }
 

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod scan;
+mod update;
 
 use anyhow::{ensure, Context, Result};
 use base64::Engine;
@@ -46,6 +47,7 @@ struct App {
     config: Mutex<Config>,
     status: Mutex<HashMap<String, Status>>,
     seen: Mutex<HashMap<String, HashMap<PathBuf, SystemTime>>>,
+    update: Mutex<update::Progress>,
     /// Одночасно архів змінює лише одна операція.
     op: Mutex<()>,
 }
@@ -107,10 +109,10 @@ fn target(files: &[(String, Ytd)], p: &Path) -> Option<String> {
 }
 
 #[derive(Serialize)]
-struct Boot { config: Config, running: bool, status: HashMap<String, Status> }
+struct Boot { update: update::Progress, config: Config, running: bool, status: HashMap<String, Status> }
 #[tauri::command(async)]
 fn boot(s: State<App>) -> Boot {
-    Boot { config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
+    Boot { update: s.update.lock().unwrap().clone(), config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
 }
 #[tauri::command(async)]
 fn detect_game(s: State<App>) -> Res<Option<PathBuf>> {
@@ -342,6 +344,45 @@ fn watch(app: AppHandle) {
     }
 }
 
+fn show_update(app: &AppHandle, phase: &'static str, version: &str, percent: u8, text: impl Into<String>) {
+    let p = update::Progress { phase, version: version.into(), percent, text: text.into() };
+    *app.state::<App>().update.lock().unwrap() = p.clone();
+    let _ = app.emit("update", p);
+}
+/// Перевіряє й ставить оновлення. `auto`: запуск програми, а не кнопка в налаштуваннях.
+fn run_update(app: AppHandle, auto: bool) {
+    let s = app.state::<App>();
+    let current = app.package_info().version.to_string();
+    // Якщо встановлення цієї версії вже не змінило програму, не перезапускаємося по колу.
+    let mark = s.path.with_file_name("update-tried.txt");
+    show_update(&app, "checking", "", 0, "");
+    let f = match update::check(&current) {
+        Ok(Some(f)) => f,
+        Ok(None) => { let _ = fs::remove_file(&mark); return show_update(&app, "none", &current, 0, "") }
+        Err(e) => return show_update(&app, "offline", "", 0, format!("{e:#}")),
+    };
+    if auto && fs::read_to_string(&mark).is_ok_and(|t| t.trim() == f.version) {
+        return show_update(&app, "error", &f.version, 0, "минулого разу встановлення не завершилося. Спробуйте ще раз у налаштуваннях");
+    }
+    show_update(&app, "download", &f.version, 0, "");
+    let r = update::fetch(&f, |p| show_update(&app, "download", &f.version, p, "")).and_then(|file| {
+        show_update(&app, "install", &f.version, 100, "");
+        // Чекаємо, поки завершиться запис в архів гри, і нового вже не починаємо.
+        let _g = s.op.lock().unwrap();
+        fs::write(&mark, &f.version)?;
+        update::install(&file)?;
+        app.exit(0);
+        std::thread::sleep(Duration::from_secs(10));
+        Ok(())
+    });
+    if let Err(e) = r { show_update(&app, "error", &f.version, 0, format!("{e:#}")) }
+}
+#[tauri::command(async)]
+fn check_update(app: AppHandle, s: State<App>) {
+    let busy = matches!(s.update.lock().unwrap().phase, "checking" | "download" | "install");
+    if !busy { run_update(app.clone(), false) }
+}
+
 /// Вікно завжди відкривається посередині екрана і не більше за нього (без панелі завдань).
 fn place(w: &tauri::WebviewWindow) -> tauri::Result<()> {
     if let Some(m) = w.current_monitor()?.or(w.primary_monitor()?) {
@@ -372,10 +413,12 @@ fn main() {
                 w.show()?;
             }
             let h = app.handle().clone();
+            let u = h.clone();
+            std::thread::spawn(move || { update::cleanup(); run_update(u, true) });
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }
