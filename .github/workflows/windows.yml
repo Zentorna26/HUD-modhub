@@ -62,4 +62,10 @@ jobs:
             cat release/SHA256.txt
             echo '```'
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256.txt --repo "$GITHUB_REPOSITORY" --title "HUD+ ModHub ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+          # Реліз міг уже з'явитися, якщо його створили кнопкою на сайті.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/*.exe release/SHA256.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256.txt --repo "$GITHUB_REPOSITORY" --title "HUD+ ModHub ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+          fi

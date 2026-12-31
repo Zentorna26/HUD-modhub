@@ -12,7 +12,7 @@
 
 Розділ **Releases** → остання версія → `HUDplus-ModHub-…-setup.exe` або `-portable.exe` (без встановлення). Програма ще не має цифрового підпису, тому Windows може попередити про невідомого видавця. Контрольні суми лежать поруч у `SHA256.txt`.
 
-Нова версія: змінити `version` у `src-tauri/tauri.conf.json`, закомітити, потім `git tag v0.2.0 && git push origin v0.2.0`.
+Нова версія: змінити `version` у `src-tauri/tauri.conf.json`, закомітити, потім на GitHub: Releases → Draft a new release → тег `v0.2.0` → Publish release. Файли додадуться самі після збірки.
 
 ## Структура
 
