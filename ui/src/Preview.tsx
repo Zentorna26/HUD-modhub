@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { api, type Scene } from './api';
+import type { Scene } from './api';
 
-/** Модель із гри з текстурами проєкту. `rev` змінюється, коли треба перечитати файли. */
-export function Preview({ id, rev }: { id: string; rev: number }) {
+export type Shoot = () => string | null;
+/** Модель із гри. `rev` змінюється, коли треба перечитати файли; `shoot` робить знімок для обкладинки. */
+export function Preview({ id, rev, load: read, shoot }: { id: string; rev: number; load: (id: string) => Promise<Scene>; shoot?: RefObject<Shoot | null> }) {
   const box = useRef<HTMLDivElement>(null);
   const three = useRef<{ group: THREE.Group; frame: () => void; fit: () => void } | null>(null);
   const shown = useRef('');
@@ -58,12 +59,29 @@ export function Preview({ id, rev }: { id: string; rev: number }) {
     });
     ro.observe(el);
     three.current = { group, frame, fit };
-    return () => { three.current = null; shown.current = ''; ro.disconnect(); ctl.dispose(); clear(group); pm.dispose(); gl.dispose(); gl.domElement.remove(); };
-  }, []);
+    if (shoot) shoot.current = () => {
+      if (!group.children.length) return null;
+      const [w, h, old] = [960, 414, cam.aspect];
+      const place = cam.position.clone();
+      gl.setPixelRatio(1); gl.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); fit();
+      cam.position.sub(ctl.target).multiplyScalar(1.14).add(ctl.target); frame();
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d')!;
+      g.fillStyle = '#09100E'; g.fillRect(0, 0, w, h);
+      const glow = g.createRadialGradient(w / 2, h * 0.55, 0, w / 2, h * 0.55, w * 0.5);
+      glow.addColorStop(0, 'rgba(87,241,219,.2)'); glow.addColorStop(1, 'rgba(87,241,219,0)');
+      g.fillStyle = glow; g.fillRect(0, 0, w, h);
+      g.drawImage(gl.domElement, 0, 0, w, h);
+      gl.setPixelRatio(Math.min(devicePixelRatio, 2)); gl.setSize(el.clientWidth, el.clientHeight); cam.aspect = old; cam.updateProjectionMatrix(); cam.position.copy(place); ctl.update(); frame();
+      return c.toDataURL('image/jpeg', 0.88);
+    };
+    return () => { three.current = null; if (shoot) shoot.current = null; shown.current = ''; ro.disconnect(); ctl.dispose(); clear(group); pm.dispose(); gl.dispose(); gl.domElement.remove(); };
+  }, [shoot]);
 
   useEffect(() => {
     let live = true;
-    api.scene(id).then(async (s) => {
+    read(id).then(async (s) => {
       const tex = await load(s);
       const t = three.current;
       if (!live || !t) return;
@@ -90,7 +108,7 @@ export function Preview({ id, rev }: { id: string; rev: number }) {
       if (shown.current !== id) { shown.current = id; t.fit(); } else t.frame();
     }).catch((e) => live && setMsg(String(e)));
     return () => { live = false; };
-  }, [id, rev]);
+  }, [id, rev, read]);
 
   return (
     <div className="relative flex-1 min-h-[300px] rounded-md bg-surface-container-lowest border border-outline-variant/40 overflow-hidden" style={{ backgroundImage: 'radial-gradient(ellipse 60% 70% at 50% 55%, rgba(87,241,219,.13), transparent)' }}>

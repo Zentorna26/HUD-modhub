@@ -38,6 +38,9 @@ impl Journal {
         n.push(".hudplus");
         Self { archive: archive.to_path_buf(), dir: archive.with_file_name(n) }
     }
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
     fn json(&self, id: u32) -> PathBuf {
         self.dir.join(format!("{id:04}.json"))
     }

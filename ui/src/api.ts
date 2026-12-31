@@ -4,7 +4,9 @@ export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paus
 export type Status = { phase: Phase; text: string; lines: string[] };
 export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
-export type Config = { game: string | null; projects: Project[] };
+export type Config = { game: string | null; projects: Project[]; author: string | null };
+export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; files: Record<string, string> };
+export type Draft = { name: string; author: string; version: string; category: string; description: string; textures: string[]; cover: string | null };
 export type Weapon = { name: string; archive: string };
 export type Slot = { texture: string; width: number; height: number; inside: string[]; file: boolean };
 export type View = { slots: Slot[]; whole: string[]; changes: { id: number; label: string }[] };
@@ -23,6 +25,14 @@ export const api = {
   view: (id: string) => invoke<View>('project_view', { id }),
   scene: (id: string) => invoke<Scene>('project_scene', { id }),
   add: (id: string, paths: string[], texture?: string) => invoke<string[]>('add_files', { id, paths, texture: texture ?? null }),
+  catalog: () => invoke<{ items: Mod[]; error: string | null }>('catalog'),
+  mods: () => invoke<Mod[]>('mods'),
+  install: (src: { id?: string; path?: string }, order?: 'top' | 'bottom') => invoke<{ name: string; conflicts: string[] }>('mod_install', { id: src.id ?? null, path: src.path ?? null, order: order ?? null }),
+  toggleMod: (id: string, on: boolean) => invoke<void>('mod_toggle', { id, on }),
+  removeMod: (id: string) => invoke<void>('mod_remove', { id }),
+  modScene: (id: string) => invoke<Scene>('mod_scene', { id }),
+  restoreGame: () => invoke<number>('restore_game'),
+  pack: (id: string, draft: Draft, to: string) => invoke<number>('project_pack', { id, draft, to }),
   openFolder: (id: string) => invoke<void>('open_folder', { id }),
   rollback: (id: string, all: boolean) => invoke<number>('rollback', { id, all }),
 };
@@ -52,3 +62,8 @@ export function shortPath(p: string) {
   return a.length <= 2 ? p : (i === a.length - 1 ? a.slice(-2) : [a[i - 1], a[i], '…', a[a.length - 1]]).join(' \\ ');
 }
 export const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
+export const CATEGORIES: [string, string][] = [['gunpack', 'Ган-паки'], ['redux', 'Редукси'], ['audio', 'Звуки'], ['scope', 'Приціли'], ['other', 'Інше']];
+export const category = (c: string) => ({ gunpack: 'Ган-пак', redux: 'Редукс', audio: 'Звук', scope: 'Приціл' })[c] ?? 'Інше';
+export const mb = (n: number) => (n >= 1e9 ? (n / 1e9).toFixed(2) + ' ГБ' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1e3)) + ' КБ');
+export const newer = (a: string, b: string) => { const [x, y] = [a, b].map((v) => v.split('.').map(Number)); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };

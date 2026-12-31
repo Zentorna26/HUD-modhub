@@ -1,5 +1,5 @@
 //! Тести на штучних архівах, без файлів гри.
-use hudplus::{journal::Journal, project, rpf::Rpf, ytd::Ytd};
+use hudplus::{journal::Journal, layers::{compose, forget, targets, Bases}, project, rpf::Rpf, ytd::Ytd};
 use std::{fs, io::Write, path::{Path, PathBuf}};
 
 fn pad(v: &mut Vec<u8>) { while v.len() % 512 != 0 { v.push(0) } }
@@ -163,4 +163,59 @@ fn opaque_png_keeps_game_alpha() {
         assert!((a[3] as i32 - b[3] as i32).abs() <= 3);
         assert!((b[1] as i32 - 200).abs() < 8);
     }
+}
+
+fn color(p: &Path, c: [u8; 3]) -> Vec<PathBuf> {
+    fs::create_dir_all(p).unwrap();
+    let f = p.join("w_gun_tint.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([c[0], c[1], c[2], 255])).save(&f).unwrap();
+    vec![f]
+}
+fn seen(f: &Path, e: &str) -> [u8; 3] {
+    let r = Rpf::open(f).unwrap();
+    let y = Ytd::parse(&r.read(r.find(e).unwrap()).unwrap()).unwrap();
+    let p = y.image(&y.textures[0], 0).get_pixel(20, 20).0;
+    [p[0], p[1], p[2]]
+}
+
+#[test]
+fn mods_as_layers() {
+    let d = dir("layers");
+    let f = d.join("dlc.rpf");
+    let start = rpf(&[("weapons.rpf", weapons()), ("setup2.xml", b"<x/>".to_vec())]);
+    fs::write(&f, &start).unwrap();
+    let a = f.join("weapons.rpf");
+    let (red, blue) = (color(&d.join("a"), [248, 0, 0]), color(&d.join("b"), [0, 0, 248]));
+    let orig = { let r = Rpf::open(&a).unwrap(); r.read(r.find("w_gun.ytd").unwrap()).unwrap() };
+    let apply = |layers: &[Vec<PathBuf>]| {
+        let r = Rpf::open(&a).unwrap();
+        let b = Bases::new(&r, &a);
+        let e = targets(&r, &red).unwrap().into_keys().collect();
+        let items = compose(&r, &b, &e, layers).unwrap();
+        if items.is_empty() { return 0 }
+        r.replace("m", &items).unwrap();
+        for (n, x) in &items { b.wrote(n, x).unwrap() }
+        items.len()
+    };
+    assert_eq!(targets(&Rpf::open(&a).unwrap(), &red).unwrap().len(), 2);
+    assert_eq!(apply(&[red.clone(), blue.clone()]), 2);
+    assert!(seen(&a, "w_gun.ytd")[2] > 230, "верхній мод перекриває нижній");
+    assert_eq!(apply(&[red.clone(), blue.clone()]), 0);
+    apply(&[red.clone()]);
+    assert!(seen(&a, "w_gun+hi.ytd")[0] > 230, "під вимкненим модом видно попередній");
+    apply(&[]);
+    let r = Rpf::open(&a).unwrap();
+    assert!(r.read(r.find("w_gun.ytd").unwrap()).unwrap() == orig, "без модів повертається оригінал");
+    // Інша програма замінила файл: це нова основа.
+    apply(&[red.clone()]);
+    let foreign = ytd("w_gun_tint", 0x33);
+    Rpf::open(&a).unwrap().replace("openiv", &[("w_gun.ytd".into(), foreign.clone())]).unwrap();
+    apply(&[blue.clone()]);
+    apply(&[]);
+    let r = Rpf::open(&a).unwrap();
+    assert!(r.read(r.find("w_gun.ytd").unwrap()).unwrap() == foreign);
+    let j = Journal::new(&f);
+    while j.rollback_last().unwrap().is_some() {}
+    forget(&f);
+    assert!(fs::read(&f).unwrap() == start);
 }

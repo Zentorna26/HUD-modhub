@@ -7,7 +7,8 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, shortPath, weaponName, type Config, type Project, type Status, type Update, type Weapon } from './api';
+import { api, shortPath, weaponName, type Config, type Project, type Status, type Update, type Weapon, type Mod } from './api';
+import { Catalog, ModPage, MyMods, useInstall } from './Mods';
 import { ProjectScreen } from './Project';
 import './style.css';
 import { Head, Icon, Logo, Modal, Ticks, useMaximized, WindowButtons } from './ui';
@@ -20,7 +21,10 @@ function App() {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [update, setUpdate] = useState<Update>({ phase: '', version: '', percent: 0, text: '' });
-  const [page, setPage] = useState('projects');
+  const [page, setPage] = useState('catalog');
+  const [cat, setCat] = useState<{ items: Mod[]; error: string | null }>({ items: [], error: null });
+  const [catBusy, setCatBusy] = useState(true);
+  const [mods, setMods] = useState<Mod[]>([]);
   const [making, setMaking] = useState(false);
   const [toast, setToast] = useState<{ m: string; bad: boolean } | null>(null);
   const timer = useRef(0);
@@ -28,6 +32,15 @@ function App() {
   const max = useMaximized();
   const say = useCallback((m: string, bad = false) => { clearTimeout(timer.current); setToast({ m, bad }); timer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 3500); }, []);
   const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); setUpdate(b.update); }).catch((e) => say(String(e), true)); }, [say]);
+  const refresh = useCallback(() => {
+    setCatBusy(true);
+    api.catalog().then(setCat).catch((e) => say(String(e), true)).finally(() => setCatBusy(false));
+    api.mods().then(setMods).catch((e) => say(String(e), true));
+  }, [say]);
+  useEffect(refresh, [refresh]);
+  // Відкат у проєкті міг вимкнути моди.
+  useEffect(() => { if (page === 'mods') api.mods().then(setMods).catch(() => {}); }, [page]);
+  const inst = useInstall(say, refresh);
   useEffect(() => {
     reload();
     const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload))];
@@ -38,6 +51,13 @@ function App() {
   if (!config) return null;
 
   const cur = config.projects.find((p) => p.id === page);
+  const id = page.startsWith('mod:') ? page.slice(4) : '';
+  const own = mods.find((m) => m.id === id);
+  const listed = cat.items.find((m) => m.id === id);
+  // У каталозі може бути новіша версія встановленого мода.
+  const mod = listed ? { ...listed, installed: own?.version ?? null, enabled: own?.enabled ?? false } : own;
+  const items = cat.items.map((m) => { const o = mods.find((x) => x.id === m.id); return { ...m, installed: o?.version ?? null, enabled: o?.enabled ?? false }; });
+  const openMod = (i: string) => setPage('mod:' + i);
   const tab = (id: string, t: string, on: boolean) => <button key={id} aria-current={on ? 'page' : undefined} onClick={() => setPage(id)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border whitespace-nowrap ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>;
   return (
     <div className={`window ${max ? 'maximized' : ''}`}>
@@ -47,9 +67,10 @@ function App() {
           <nav data-tauri-drag-region aria-label="Головна навігація" className="w-full max-w-5xl flex items-center justify-between gap-gutter-sm pl-gutter-lg pr-gutter-md py-gutter-sm rounded-full bg-surface-container/95 border border-outline-variant/70 glow">
             <div className="flex items-center gap-gutter-sm shrink-0 pointer-events-none"><Logo /><span className="font-headline text-title-md whitespace-nowrap">HUD+ ModHub</span><span className="font-mono text-mono-sm text-primary bg-primary-container/60 px-gutter-sm py-gutter-xs rounded-full">v{version}</span></div>
             <div data-tauri-drag-region className="flex items-center gap-gutter-xs min-w-0">
+              {tab('catalog', 'Каталог', page === 'catalog')}
+              {tab('mods', 'Мої моди', page === 'mods')}
               {tab('projects', 'Проєкти', page === 'projects')}
-              {cur && tab(cur.id, cur.name.length > 24 ? cur.name.slice(0, 23) + '…' : cur.name, true)}
-              <span className="hidden lg:block whitespace-nowrap px-gutter-md text-label-sm font-label text-outline" title="Каталог модів з'явиться пізніше">Каталог · скоро</span>
+              {(cur || mod) && tab(page, ((n) => (n.length > 20 ? n.slice(0, 19) + '…' : n))((cur ?? mod)!.name), true)}
             </div>
             <div className="flex items-center gap-gutter-sm shrink-0">
               <span className="flex items-center gap-gutter-xs whitespace-nowrap px-gutter-md py-gutter-xs rounded-full bg-surface-container-low border border-outline-variant/60 mono"><span className={`w-2 h-2 rounded-full ${running ? 'bg-warning' : 'bg-success'}`} />{running ? 'Гра запущена' : 'Гра закрита'}</span>
@@ -58,12 +79,16 @@ function App() {
             </div>
           </nav>
         </header>
-        {page === 'settings' ? <Settings config={config} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+        {page === 'catalog' ? <Catalog items={items} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} retry={refresh} />
+          : page === 'mods' ? <MyMods mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
+          : mod ? <ModPage key={mod.id} m={mod} inst={inst} running={running} say={say} changed={refresh} />
+          : page === 'settings' ? <Settings config={config} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
       </div>
       {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
+      {inst.dialog}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>

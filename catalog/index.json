@@ -1,0 +1,25 @@
+[
+ {
+  "format": 1,
+  "id": "winter-solstice-special-carbine",
+  "name": "Winter Solstice",
+  "author": "HUD+",
+  "version": "1.0.0",
+  "category": "gunpack",
+  "description": "Зимовий скін для Special Carbine: сталь, лід, бордова рейка й золоті візерунки. Магазин крижаний, з патронами всередині.",
+  "weapon": "w_ar_specialcarbine",
+  "archive": "update/x64/dlcpacks/patchday8ng/dlc.rpf/x64/models/cdimages/weapons.rpf",
+  "files": {
+   "cover.jpg": "82bea2af0e23c6f0bd3da40a564d3d09fbe763c166c6580ed6544bfecbac5033",
+   "textures/w_ar_specialcarbine_dpal.png": "4c65146e01157b4dcd7bdf5f674017b0253b95ff898d7fff425f7c326c3a0698",
+   "textures/w_ar_specialcarbine_mag.png": "7c3ce96cae4d1f88713cef2014ff5a24c1912164c1f3056d88981418fbeae61a",
+   "textures/w_ar_specialcarbine_mag_s.png": "35b4dacc14ecf935f48b64bfc6d49e04e7d2d9d66fe88bb39241a88e3b216b6c",
+   "textures/w_ar_specialcarbine_n.png": "5c55e229312fca2a8b8c1a5007487fdc57579f23d9a3bd5e733edfd602933ac2",
+   "textures/w_ar_specialcarbine_s.png": "eb56ed3f364c5d01ccbb1a0c974d9430d8d365ef2c81628400152d1bc61cfa3d",
+   "textures/w_ar_specialcarbine_tint.png": "9473d63a26a8bd8db0bad85dbfe23d91e402c34a94855310b8536d0a164ca8db"
+  },
+  "file": "winter-solstice-1.0.0.hudmod",
+  "sha256": "79d8c46cf51b85cc19c51836dc1ffb0ee2e7e9524ba061bc7ea157d821374a61",
+  "size": 13294095
+ }
+]

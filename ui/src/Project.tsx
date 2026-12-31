@@ -1,8 +1,9 @@
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileName, role, shortPath, weaponName, type Project, type Status, type View } from './api';
-import { Preview } from './Preview';
+import { Pack } from './Pack';
+import { Preview, type Shoot } from './Preview';
 import { Head, Icon, Modal, Ticks } from './ui';
 
 const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Пауза' };
@@ -11,11 +12,13 @@ const TONE: Record<Status['phase'], string> = {
   waiting: 'bg-warning/10 border-warning/50 text-warning', error: 'bg-error/10 border-error/50 text-error', paused: 'bg-surface-container-high border-outline-variant text-on-surface-variant',
 };
 
-export function ProjectScreen({ p, status, running, reload, say }: { p: Project; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+export function ProjectScreen({ p, status, author, running, reload, say }: { p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [view, setView] = useState<View | null>(null);
   const [rev, setRev] = useState(0);
   const [drop, setDrop] = useState(false);
   const [ask, setAsk] = useState<string[]>([]);
+  const [pack, setPack] = useState(false);
+  const shoot = useRef<Shoot | null>(null);
   const [undo, setUndo] = useState(false);
   const fail = useCallback((e: unknown) => say(String(e), true), [say]);
   const refresh = useCallback(() => { api.view(p.id).then(setView).catch(fail); setRev((r) => r + 1); }, [p.id, fail]);
@@ -72,6 +75,7 @@ export function ProjectScreen({ p, status, running, reload, say }: { p: Project;
         </div>
         <div className="flex flex-wrap gap-gutter-sm">
           <button className="btn-2" onClick={() => api.openFolder(p.id).catch(fail)}><Icon n="folder" />Папка проєкту</button>
+          <button className="btn-2" onClick={() => setPack(true)}><Icon n="box" />Зібрати мод</button>
           <button className="btn-1" onClick={pick}><Icon n="add" />Додати текстуру</button>
         </div>
       </section>
@@ -91,7 +95,7 @@ export function ProjectScreen({ p, status, running, reload, say }: { p: Project;
         </article>
         <article className="card lg:col-span-8 flex flex-col gap-gutter-md p-gutter-lg min-h-[420px]">
           <header className="flex items-center justify-between gap-gutter-md"><h2 className="font-headline text-headline-md">Перегляд</h2><span className="mono">Крутіть мишею, наближуйте коліщатком</span></header>
-          <Preview id={p.id} rev={rev} />
+          <Preview id={p.id} rev={rev} load={api.scene} shoot={shoot} />
         </article>
       </section>
 
@@ -117,9 +121,10 @@ export function ProjectScreen({ p, status, running, reload, say }: { p: Project;
           </div>
         </Modal>
       )}
+      {pack && view && <Pack p={p} view={view} author={author} cover={shoot.current?.() ?? null} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); reload(); }} />}
       {undo && (
         <Modal title="Повернути всі файли?" onClose={() => setUndo(false)}>
-          <p>Буде скасовано змін: {view?.changes.length}. Архів стане таким, яким був до першої вставки через HUD+, разом зі змінами інших проєктів у ньому. PNG у папках проєктів залишаться.</p>
+          <p>Буде скасовано змін: {view?.changes.length}. Архів стане таким, яким був до першої вставки через HUD+, разом зі змінами інших проєктів і модів у ньому. PNG у папках проєктів залишаться.</p>
           <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={() => rollback(true)}>Повернути все</button></div>
         </Modal>
       )}

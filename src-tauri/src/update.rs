@@ -1,14 +1,12 @@
 //! Автооновлення з GitHub Releases.
 //! Беремо лише файли з власного репозиторію через HTTPS і звіряємо їх із SHA256.txt того ж релізу.
-use anyhow::{ensure, Context, Result};
+use crate::net;
+use anyhow::{Context, Result};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
 };
 
 /// Змінна потрібна лише тестовій збірці, у готовій програмі адреса незмінна.
@@ -33,17 +31,7 @@ pub struct Found {
     hash: String,
 }
 
-fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(20)))
-        .build()
-        .new_agent()
-}
-
-fn numbers(v: &str) -> Option<Vec<u32>> {
+pub fn numbers(v: &str) -> Option<Vec<u32>> {
     let n: Option<Vec<u32>> = v.split('.').map(|x| x.parse().ok()).collect();
     n.filter(|n| n.len() == 3)
 }
@@ -68,29 +56,8 @@ fn installed() -> bool {
 
 /// Err означає, що перевірити не вдалося (немає мережі або реліз недоступний).
 pub fn check(current: &str) -> Result<Option<Found>> {
-    let list = agent().get(format!("{BASE}/latest/download/SHA256.txt")).call()?.body_mut().with_config().limit(64 << 10).read_to_string()?;
+    let list = String::from_utf8(net::bytes(&format!("{BASE}/latest/download/SHA256.txt"), 64 << 10)?)?;
     Ok(pick(&list, if installed() { "setup" } else { "portable" }).filter(|f| newer(&f.version, current)))
-}
-
-fn download(f: &Found, to: &Path, mut progress: impl FnMut(u8)) -> Result<()> {
-    let mut r = agent().get(format!("{BASE}/download/v{}/{}", f.version, f.name)).call().context("не вдалося завантажити оновлення")?;
-    let total = r.body().content_length().unwrap_or(0);
-    ensure!(total <= MAX, "файл оновлення завеликий");
-    let mut src = r.body_mut().with_config().limit(MAX).reader();
-    let (mut out, mut h, mut buf, mut n, mut shown) = (fs::File::create(to)?, Sha256::new(), vec![0; 64 << 10], 0u64, 0);
-    loop {
-        let k = src.read(&mut buf).context("завантаження перервалося")?;
-        if k == 0 { break }
-        out.write_all(&buf[..k])?;
-        h.update(&buf[..k]);
-        n += k as u64;
-        let p = if total > 0 { (n * 100 / total).min(100) as u8 } else { 0 };
-        if p != shown { shown = p; progress(p) }
-    }
-    out.sync_all()?;
-    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    ensure!(got == f.hash, "контрольна сума оновлення не збігається, файл відхилено");
-    Ok(())
 }
 
 fn sibling(exe: &Path, suffix: &str) -> PathBuf {
@@ -118,7 +85,7 @@ pub fn fetch(f: &Found, progress: impl FnMut(u8)) -> Result<PathBuf> {
     } else {
         sibling(&std::env::current_exe()?, ".new")
     };
-    let r = download(f, &to, progress);
+    let r = net::download(&format!("{BASE}/download/v{}/{}", f.version, f.name), &f.hash, &to, MAX, progress);
     if r.is_err() { let _ = fs::remove_file(&to); }
     r.map(|_| to)
 }

@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod mods;
+mod net;
+mod pack;
 mod scan;
 mod update;
 
 use anyhow::{ensure, Context, Result};
 use base64::Engine;
-use hudplus::{game_running, journal::Journal, project, rpf::Rpf, ydr::Model, ytd::Ytd};
+use hudplus::{game_running, journal::Journal, layers, project, rpf::Rpf, ydr::Model, ytd::Ytd};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -30,9 +33,13 @@ struct Project {
     downloads: bool,
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
 struct Config {
     game: Option<PathBuf>,
     projects: Vec<Project>,
+    /// Порядок важливий: пізніші моди лежать поверх попередніх.
+    mods: Vec<mods::Installed>,
+    author: Option<String>,
 }
 #[derive(Serialize, Clone, Default)]
 struct Status {
@@ -206,34 +213,30 @@ fn data_url(im: image::RgbaImage) -> Result<String> {
     im.write_to(&mut b, image::ImageFormat::Png)?;
     Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b.into_inner())))
 }
-/// Модель із гри та текстури: спершу з папки проєкту, інакше з архіву.
+/// Модель із гри та текстури: спершу з `own`, інакше з архіву.
+fn scene_of(r: &Rpf, weapon: &str, own: &[PathBuf]) -> Result<Scene> {
+    let load = |n: String| r.entries().iter().find(|e| e.path.rsplit('/').next().unwrap().eq_ignore_ascii_case(&n)).map(|e| Model::parse(&r.read(e)?)).transpose();
+    let body = match load(format!("{weapon}_hi.ydr"))? { Some(m) => m, None => load(format!("{weapon}.ydr"))?.context("у цьому архіві немає моделі зброї, тому 3D-перегляд недоступний")? };
+    let clip = body.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
+    let mut parts = vec![Part { model: body, at: [0.0; 3] }];
+    if let (Some(at), Some(model)) = (clip, load(format!("{weapon}_mag1.ydr"))?) { parts.push(Part { model, at }) }
+    let mut files = ytds(r, weapon)?;
+    for f in own.iter().filter(|f| ext(f) == "ytd") { files.insert(0, (String::new(), Ytd::parse(&fs::read(f)?)?)) }
+    let mut textures = HashMap::new();
+    for n in parts.iter().flat_map(|p| &p.model.meshes).flat_map(|m| [&m.diffuse, &m.normal]).flatten() {
+        let k = n.to_lowercase();
+        if textures.contains_key(&k) { continue }
+        let im = match own.iter().find(|f| ext(f) == "png" && clean(f) == k) {
+            Some(f) => Some(image::open(f)?.to_rgba8()),
+            None => files.iter().flat_map(|(_, y)| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0)),
+        };
+        if let Some(im) = im { textures.insert(k, data_url(im)?); }
+    }
+    Ok(Scene { parts, textures })
+}
 #[tauri::command(async)]
 fn project_scene(s: State<App>, id: String) -> Res<Scene> {
-    say((|| {
-        let p = s.project(&id)?;
-        let _g = s.op.lock().unwrap();
-        let r = open(&p.archive)?;
-        let load = |n: String| r.entries().iter().find(|e| e.path.rsplit('/').next().unwrap().eq_ignore_ascii_case(&n)).map(|e| Model::parse(&r.read(e)?)).transpose();
-        let body = match load(format!("{}_hi.ydr", p.weapon))? { Some(m) => m, None => load(format!("{}.ydr", p.weapon))?.context("у цьому архіві немає моделі зброї, тому 3D-перегляд недоступний")? };
-        let clip = body.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
-        let mut parts = vec![Part { model: body, at: [0.0; 3] }];
-        if let (Some(at), Some(model)) = (clip, load(format!("{}_mag1.ydr", p.weapon))?) { parts.push(Part { model, at }) }
-        let mut files = ytds(&r, &p.weapon)?;
-        for f in project::files(&p.dir)?.iter().filter(|f| ext(f) == "ytd") { files.insert(0, (String::new(), Ytd::parse(&fs::read(f)?)?)) }
-        let mut textures = HashMap::new();
-        for n in parts.iter().flat_map(|p| &p.model.meshes).flat_map(|m| [&m.diffuse, &m.normal]).flatten() {
-            let k = n.to_lowercase();
-            if textures.contains_key(&k) { continue }
-            let own = p.dir.join(format!("{k}.png"));
-            let mine = project::files(&p.dir)?.into_iter().find(|f| f.file_name() == own.file_name() || clean(f) == k && ext(f) == "png");
-            let im = match mine {
-                Some(f) => Some(image::open(f)?.to_rgba8()),
-                None => files.iter().flat_map(|(_, y)| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0)),
-            };
-            if let Some(im) = im { textures.insert(k, data_url(im)?); }
-        }
-        Ok(Scene { parts, textures })
-    })())
+    say((|| { let p = s.project(&id)?; let _g = s.op.lock().unwrap(); scene_of(&open(&p.archive)?, &p.weapon, &project::files(&p.dir)?) })())
 }
 
 fn copy_in(from: &Path, to: &Path) -> Result<()> {
@@ -271,9 +274,17 @@ fn rollback(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<usize> 
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
         let _g = s.op.lock().unwrap();
         let file = open(&p.archive)?.file;
-        s.edit(|c| { c.projects.iter_mut().filter(|x| Rpf::open(&x.archive).is_ok_and(|r| r.file == file)).for_each(|x| x.auto = false); Ok(()) })?;
-        let (j, mut n) = (Journal::new(&file), 0);
+        let j = Journal::new(&file);
+        if !all && j.records()?.last().is_some_and(|r| r.label.starts_with(mods::MARK)) { anyhow::bail!("останню зміну зробив мод. Вимкніть його у «Моїх модах»") }
+        let here = |a: &Path| Rpf::open(a).is_ok_and(|r| r.file == file);
+        s.edit(|c| {
+            c.projects.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.auto = false);
+            if all { c.mods.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.enabled = false) }
+            Ok(())
+        })?;
+        let mut n = 0;
         while j.rollback_last()?.is_some() { n += 1; if !all { break } }
+        if all { layers::forget(&file) } else { let r = open(&p.archive)?; layers::Bases::new(&r, &p.archive).resync(&r)? }
         s.set(&app, &id, "paused", if all { "Файли гри повернуто" } else { "Останню зміну скасовано" }, vec![]);
         Ok(n)
     })())
@@ -319,7 +330,11 @@ fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: 
     if items.is_empty() {
         s.set(app, &p.id, "applied", "Ці текстури вже в грі", names());
     } else {
+        // Запам'ятовуємо вміст до змін, щоб моди й проєкти можна було вимикати незалежно.
+        let base = layers::Bases::new(&r, &p.archive);
+        for (n, _) in &items { base.get(&r, n)?; }
         r.replace(&format!("{}: {}", p.name, names().join(", ")), &items)?;
+        for (n, x) in &items { base.wrote(n, x)? }
         s.set(app, &p.id, "applied", "Скін у грі", log);
     }
     Ok(())
@@ -418,7 +433,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

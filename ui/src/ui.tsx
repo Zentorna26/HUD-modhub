@@ -1,7 +1,9 @@
 import add from '@material-symbols/svg-400/outlined/add.svg?raw';
+import box from '@material-symbols/svg-400/outlined/deployed_code.svg?raw';
 import check from '@material-symbols/svg-400/outlined/check_circle.svg?raw';
 import close from '@material-symbols/svg-400/outlined/close.svg?raw';
 import deleteI from '@material-symbols/svg-400/outlined/delete.svg?raw';
+import download from '@material-symbols/svg-400/outlined/download.svg?raw';
 import folder from '@material-symbols/svg-400/outlined/folder_open.svg?raw';
 import history from '@material-symbols/svg-400/outlined/history.svg?raw';
 import radar from '@material-symbols/svg-400/outlined/radar.svg?raw';
@@ -13,7 +15,7 @@ import warning from '@material-symbols/svg-400/outlined/warning.svg?raw';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-const ICONS = { add, check, close, delete: deleteI, folder, history, radar, search, settings, sync, upload, warning };
+const ICONS = { add, box, download, check, close, delete: deleteI, folder, history, radar, search, settings, sync, upload, warning };
 export type IconName = keyof typeof ICONS;
 export const Icon = ({ n, className = 'text-title-md' }: { n: IconName; className?: string }) => (
   <span aria-hidden className={`inline-block shrink-0 w-[1.15em] h-[1.15em] [&>svg]:w-full [&>svg]:h-full [&>svg]:fill-current ${className}`} dangerouslySetInnerHTML={{ __html: ICONS[n] }} />
