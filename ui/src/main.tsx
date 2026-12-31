@@ -1,0 +1,134 @@
+import '@fontsource/commissioner/400.css';
+import '@fontsource/commissioner/600.css';
+import '@fontsource/mulish/600.css';
+import '@fontsource/mulish/700.css';
+import '@fontsource/source-code-pro/500.css';
+import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { api, shortPath, weaponName, type Config, type Project, type Status, type Weapon } from './api';
+import { ProjectScreen } from './Project';
+import './style.css';
+import { Head, Icon, Logo, Modal, Ticks } from './ui';
+
+const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
+
+function App() {
+  const [config, setConfig] = useState<Config | null>(null);
+  const [running, setRunning] = useState(false);
+  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [page, setPage] = useState('projects');
+  const [making, setMaking] = useState(false);
+  const [toast, setToast] = useState<{ m: string; bad: boolean } | null>(null);
+  const timer = useRef(0);
+  const say = useCallback((m: string, bad = false) => { clearTimeout(timer.current); setToast({ m, bad }); timer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 3500); }, []);
+  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); }).catch((e) => say(String(e), true)); }, [say]);
+  useEffect(() => {
+    reload();
+    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload))];
+    return () => off.forEach((o) => void o.then((f) => f()));
+  }, [reload]);
+  useEffect(() => { scrollTo(0, 0); }, [page]);
+  if (!config) return null;
+
+  const cur = config.projects.find((p) => p.id === page);
+  const tab = (id: string, t: string, on: boolean) => <button key={id} aria-current={on ? 'page' : undefined} onClick={() => setPage(id)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>;
+  return (
+    <div className="grid-bg min-h-screen">
+      <div className="max-w-[1360px] mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+        <header className="sticky top-4 z-40 flex justify-center">
+          <nav aria-label="Головна навігація" className="w-full max-w-5xl flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-sm rounded-full bg-surface-container/95 border border-outline-variant/70 glow">
+            <div className="flex items-center gap-gutter-sm"><Logo /><span className="font-headline text-title-md">HUD+ ModHub</span><span className="font-mono text-mono-sm text-primary bg-primary-container/60 px-gutter-sm py-gutter-xs rounded-full">v0.1</span></div>
+            <div className="flex items-center gap-gutter-xs">
+              {tab('projects', 'Проєкти', page === 'projects')}
+              {cur && tab(cur.id, cur.name.length > 24 ? cur.name.slice(0, 23) + '…' : cur.name, true)}
+              <span className="px-gutter-md text-label-sm font-label text-outline" title="Каталог модів з'явиться пізніше">Каталог · скоро</span>
+            </div>
+            <div className="flex items-center gap-gutter-sm">
+              <span className="flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-low border border-outline-variant/60 mono"><span className={`w-2 h-2 rounded-full ${running ? 'bg-warning' : 'bg-success'}`} />{running ? 'Гра запущена' : 'Гра закрита'}</span>
+              <button aria-label="Налаштування" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => setPage('settings')} className={`btn w-9 h-9 !rounded-full bg-surface-container-high/80 border hover:text-primary ${page === 'settings' ? 'border-primary/60 ring-2 ring-primary/30' : 'border-outline-variant'}`}><Icon n="settings" /></button>
+            </div>
+          </nav>
+        </header>
+        {page === 'settings' ? <Settings config={config} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+          : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
+        <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · 0.1.0</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
+      </div>
+      {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
+      {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
+    </div>
+  );
+}
+
+function Projects({ config, status, go, make, reload, say }: { config: Config; status: Record<string, Status>; go: (id: string) => void; make: () => void; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+  const [drop, setDrop] = useState<Project | null>(null);
+  return (
+    <main className="flex flex-col gap-gutter-lg">
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="DEV MODE" note={`ПРОЄКТІВ: ${config.projects.length}`} title="Мої проєкти" text="Один проєкт для одного скіна. HUD+ стежить за його папкою і сам оновлює файли гри." />
+        {!!config.projects.length && <button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button>}</section>
+      {config.projects.length ? (
+        <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.projects.map((p) => { const s = status[p.id]; return (
+          <article key={p.id} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg hover:border-primary/50 transition-colors">
+            <div className="flex flex-col gap-gutter-xs"><span className="font-mono text-mono-sm text-primary">{weaponName(p.weapon).toUpperCase()}</span><h2 className="font-headline text-headline-md break-words">{p.name}</h2><span className="mono break-words" title={p.archive}>{shortPath(p.archive)}</span></div>
+            <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? (p.auto ? IDLE.text : 'Автовставку призупинено')}</p>
+            <div className="flex justify-between pt-gutter-md border-t border-outline-variant/40"><button className="btn-2 !px-2" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>
+          </article>); })}</section>
+      ) : (
+        <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Logo /><h2 className="font-headline text-headline-lg">Створіть перший скін</h2><p className="text-on-surface-variant max-w-md">Оберіть зброю, і HUD+ дістане її текстури з гри та покаже модель у 3D.</p><button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button></section>
+      )}
+      {drop && <Modal title="Прибрати проєкт зі списку?" onClose={() => setDrop(null)}><p>Папка проєкту залишиться на диску, а скін залишиться в грі. Щоб повернути файли гри, спершу натисніть «Повернути все» у проєкті.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => api.forget(drop.id).then(() => { setDrop(null); reload(); }).catch((e) => say(String(e), true))}>Прибрати</button></div></Modal>}
+    </main>
+  );
+}
+
+function Create({ config, onClose, done }: { config: Config; onClose: () => void; done: (p: Project) => void }) {
+  const [list, setList] = useState<Weapon[]>([]);
+  const [locked, setLocked] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState('');
+  const [w, setW] = useState<Weapon | null>(null);
+  const [name, setName] = useState('');
+  const scan = useCallback(async (path: string) => {
+    setBusy('Шукаємо зброю в архівах гри…'); setErr(''); setW(null); setList([]);
+    try { const s = await api.scan(path); setList(s.weapons); setLocked(s.locked); } catch (e) { setErr(String(e)); }
+    setBusy('');
+  }, []);
+  useEffect(() => { void (async () => { const g = config.game ?? (await api.detectGame().catch(() => null)); if (g) await scan(g); })(); }, [config.game, scan]);
+  const pick = async () => { const f = await open({ filters: [{ name: 'Архів GTA V', extensions: ['rpf'] }] }); if (f) await scan(f); };
+  const make = async () => { if (!w) return; setBusy('Дістаємо текстури…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
+  const shown = list.filter((x) => (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <Modal title="Новий проєкт" onClose={onClose}>
+      <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Зброя або архів, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
+      <div className="flex-1 min-h-[220px] max-h-[340px] overflow-auto flex flex-col gap-gutter-xs pr-gutter-xs">
+        {busy ? <p className="m-auto text-on-surface-variant">{busy}</p> : shown.map((x) => { const on = x === w; return (
+          <button key={x.name + x.archive} aria-pressed={on} onClick={() => { setW(x); if (!name) setName(`Скін ${weaponName(x.name)}`); }} className={`flex items-center justify-between gap-gutter-md px-gutter-md py-gutter-sm rounded-md border text-left ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg">{weaponName(x.name)}</span><span className="mono text-right">{shortPath(x.archive)}</span></button>); })}
+        {!busy && !shown.length && <p className="m-auto text-center text-on-surface-variant max-w-sm">{list.length ? 'Такої зброї не знайдено.' : 'Виберіть архів .rpf зі зброєю або вкажіть папку гри в налаштуваннях.'}</p>}
+      </div>
+      {!!locked && !busy && <p className="text-body-sm text-on-surface-variant">Пропущено архівів: {locked}. Їхній зміст зашифровано, тож спершу збережіть їх через OpenIV.</p>}
+      <label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва проєкту<input className="field" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
+      {err && <p role="alert" className="text-error break-words">{err}</p>}
+      <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!w || !name.trim() || !!busy} onClick={make}>Створити</button></div>
+    </Modal>
+  );
+}
+
+function Settings({ config, reload, say }: { config: Config; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+  const detect = () => api.detectGame().then((g) => { say(g ? 'Гру знайдено' : 'Не знайшли GTA V. Виберіть папку вручну.', !g); reload(); }).catch((e) => say(String(e), true));
+  const pick = async () => { const d = await open({ directory: true }); if (d) api.setGame(d).then(() => { say('Папку гри збережено'); reload(); }).catch((e) => say(String(e), true)); };
+  return (
+    <main className="flex flex-col gap-gutter-lg">
+      <Head over="SYS-CFG" note="GTA V LEGACY" title="Налаштування" text="HUD+ шукає зброю в архівах цієї папки." />
+      <section className="card flex flex-col gap-gutter-md p-gutter-lg max-w-3xl">
+        <div className="flex items-center justify-between"><h2 className="font-headline text-headline-md">Папка гри</h2><span className={`font-mono text-mono-sm ${config.game ? 'text-success' : 'text-warning'}`}>{config.game ? 'GTA5.exe знайдено' : 'Не вказано'}</span></div>
+        <p className="field font-mono !text-mono-md select-text break-all min-h-[40px]">{config.game ?? 'Grand Theft Auto V'}</p>
+        <div className="flex gap-gutter-sm"><button className="btn-2" onClick={detect}><Icon n="radar" />Знайти автоматично</button><button className="btn-2" onClick={pick}><Icon n="folder" />Вибрати папку</button></div>
+      </section>
+      <section className="card flex flex-col gap-gutter-sm p-gutter-lg max-w-3xl"><h2 className="font-headline text-headline-md">Бекапи</h2><p className="text-on-surface-variant">Оригінальні дані лежать поруч з архівом у папці <span className="font-mono text-on-surface">назва.rpf.hudplus</span>. Не видаляйте її, поки скін стоїть у грі, інакше повернути файли буде неможливо.</p></section>
+    </main>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

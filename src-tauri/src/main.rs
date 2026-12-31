@@ -1,0 +1,365 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod scan;
+
+use anyhow::{ensure, Context, Result};
+use base64::Engine;
+use hudplus::{game_running, journal::Journal, project, rpf::Rpf, ydr::Model, ytd::Ytd};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Project {
+    id: String,
+    name: String,
+    weapon: String,
+    archive: PathBuf,
+    dir: PathBuf,
+    /// Вставляти зміни автоматично.
+    auto: bool,
+    /// Забирати файли з «Завантажень».
+    downloads: bool,
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Config {
+    game: Option<PathBuf>,
+    projects: Vec<Project>,
+}
+#[derive(Serialize, Clone, Default)]
+struct Status {
+    /// idle | waiting | working | applied | error | paused
+    phase: String,
+    text: String,
+    lines: Vec<String>,
+}
+#[derive(Default)]
+struct App {
+    path: PathBuf,
+    config: Mutex<Config>,
+    status: Mutex<HashMap<String, Status>>,
+    seen: Mutex<HashMap<String, HashMap<PathBuf, SystemTime>>>,
+    /// Одночасно архів змінює лише одна операція.
+    op: Mutex<()>,
+}
+
+type Res<T> = std::result::Result<T, String>;
+fn say<T>(r: Result<T>) -> Res<T> {
+    r.map_err(|e| format!("{e:#}"))
+}
+
+impl App {
+    fn edit<T>(&self, f: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        let r = f(&mut next)?;
+        let tmp = self.path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&next)?)?;
+        fs::rename(tmp, &self.path)?;
+        *c = next;
+        Ok(r)
+    }
+    fn project(&self, id: &str) -> Result<Project> {
+        self.config.lock().unwrap().projects.iter().find(|p| p.id == id).cloned().context("проєкт не знайдено")
+    }
+    fn set(&self, app: &AppHandle, id: &str, phase: &str, text: impl Into<String>, lines: Vec<String>) {
+        let s = Status { phase: phase.into(), text: text.into(), lines };
+        self.status.lock().unwrap().insert(id.into(), s.clone());
+        let _ = app.emit("status", (id, s));
+    }
+}
+
+fn open(p: &Path) -> Result<Rpf> {
+    let r = Rpf::open(p)?;
+    if Journal::new(&r.file).recover()? { return Rpf::open(p) }
+    Ok(r)
+}
+fn ytds(r: &Rpf, weapon: &str) -> Result<Vec<(String, Ytd)>> {
+    r.entries().iter().filter(|e| scan::belongs(&e.path, weapon)).map(|e| Ok((e.path.clone(), Ytd::parse(&r.read(e)?).with_context(|| e.path.clone())?))).collect()
+}
+/// «w_x_tint (1).png» → «w_x_tint»
+fn clean(p: &Path) -> String {
+    let s = p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    match s.rfind(" (") {
+        Some(i) if s.ends_with(')') && s[i + 2..s.len() - 1].chars().all(|c| c.is_ascii_digit()) => s[..i].to_string(),
+        _ => s,
+    }
+}
+fn ext(p: &Path) -> String {
+    p.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+/// Точна назва файлу в проєкті, якщо він підходить до цієї зброї.
+fn target(files: &[(String, Ytd)], p: &Path) -> Option<String> {
+    let n = clean(p);
+    match ext(p).as_str() {
+        "png" => files.iter().flat_map(|f| &f.1.textures).find(|t| t.name.eq_ignore_ascii_case(&n)).map(|t| format!("{}.png", t.name)),
+        // Windows і браузери часом міняють «+hi» на «_hi».
+        "ytd" => files.iter().map(|f| f.0.rsplit('/').next().unwrap()).find(|f| { let f = f.to_lowercase(); f == format!("{n}.ytd") || f.replace('+', "_") == format!("{n}.ytd") }).map(str::to_string),
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+struct Boot { config: Config, running: bool, status: HashMap<String, Status> }
+#[tauri::command(async)]
+fn boot(s: State<App>) -> Boot {
+    Boot { config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
+}
+#[tauri::command(async)]
+fn detect_game(s: State<App>) -> Res<Option<PathBuf>> {
+    let g = scan::find_game();
+    if g.is_some() { say(s.edit(|c| { c.game = g.clone(); Ok(()) }))? }
+    Ok(g)
+}
+#[tauri::command(async)]
+fn set_game(s: State<App>, path: PathBuf) -> Res<()> {
+    say((|| { ensure!(scan::is_game(&path), "у цій папці немає GTA5.exe"); s.edit(|c| { c.game = Some(path); Ok(()) }) })())
+}
+#[tauri::command(async)]
+fn scan_weapons(path: PathBuf) -> Res<scan::Scan> {
+    say(scan::run(&path))
+}
+#[tauri::command(async)]
+fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, archive: PathBuf) -> Res<Project> {
+    say((|| {
+        let name = name.trim().to_string();
+        ensure!(!name.is_empty(), "вкажіть назву проєкту");
+        let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+        let root = app.path().document_dir().or_else(|_| app.path().home_dir())?.join("HUD+ ModHub");
+        let mut dir = root.join(safe.trim_end_matches(['.', ' ']));
+        let mut n = 2;
+        while dir.exists() { dir = root.join(format!("{safe} {n}")); n += 1 }
+        let r = open(&archive)?;
+        let files = ytds(&r, &weapon)?;
+        ensure!(!files.is_empty(), "не знайдено текстур цієї зброї");
+        fs::create_dir_all(dir.join("з гри"))?;
+        for (_, y) in &files { save_textures(y, &dir.join("з гри"))? }
+        let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
+        let p = Project { id, name, weapon, archive, dir, auto: true, downloads: true };
+        s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
+        s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
+        Ok(p)
+    })())
+}
+fn save_textures(y: &Ytd, dir: &Path) -> Result<()> {
+    for t in &y.textures {
+        let f = dir.join(format!("{}.png", t.name));
+        // Однакова текстура є у звичайному та +hi файлі: лишаємо більшу.
+        if image::image_dimensions(&f).map_or(true, |(w, _)| w < t.width) { y.image(t, 0).save(f)? }
+    }
+    Ok(())
+}
+#[tauri::command(async)]
+fn update_project(app: AppHandle, s: State<App>, id: String, auto: bool, downloads: bool) -> Res<()> {
+    say(s.edit(|c| { let p = c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?; p.auto = auto; p.downloads = downloads; Ok(()) }))?;
+    if auto { s.seen.lock().unwrap().remove(&id); s.set(&app, &id, "idle", "Стежимо за папкою", vec![]) } else { s.set(&app, &id, "paused", "Автовставку призупинено", vec![]) }
+    Ok(())
+}
+/// Прибирає проєкт зі списку. Файли на диску та зміни в грі не чіпає.
+#[tauri::command(async)]
+fn forget_project(s: State<App>, id: String) -> Res<()> {
+    say(s.edit(|c| { c.projects.retain(|p| p.id != id); Ok(()) }))
+}
+
+#[derive(Serialize)]
+struct Slot { texture: String, width: u32, height: u32, inside: Vec<String>, file: bool }
+#[derive(Serialize)]
+struct Change { id: u32, label: String }
+#[derive(Serialize)]
+struct View { slots: Vec<Slot>, whole: Vec<String>, changes: Vec<Change> }
+#[tauri::command(async)]
+fn project_view(s: State<App>, id: String) -> Res<View> {
+    say((|| {
+        let p = s.project(&id)?;
+        let _g = s.op.lock().unwrap();
+        let r = open(&p.archive)?;
+        let have: Vec<String> = project::files(&p.dir)?.iter().map(|f| f.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+        let mut m: BTreeMap<String, Slot> = BTreeMap::new();
+        for (f, y) in ytds(&r, &p.weapon)? {
+            for t in &y.textures {
+                let e = m.entry(t.name.to_lowercase()).or_insert_with(|| Slot { texture: t.name.clone(), width: 0, height: 0, inside: vec![], file: have.contains(&format!("{}.png", t.name.to_lowercase())) });
+                if t.width > e.width { (e.width, e.height) = (t.width, t.height) }
+                e.inside.push(f.clone());
+            }
+        }
+        let changes = Journal::new(&r.file).records()?.into_iter().map(|c| Change { id: c.id, label: c.label }).collect();
+        Ok(View { slots: m.into_values().collect(), whole: have.into_iter().filter(|f| f.ends_with(".ytd")).collect(), changes })
+    })())
+}
+
+#[derive(Serialize)]
+struct Part { model: Model, at: [f32; 3] }
+#[derive(Serialize)]
+struct Scene { parts: Vec<Part>, textures: HashMap<String, String> }
+fn data_url(im: image::RgbaImage) -> Result<String> {
+    let im = if im.width().max(im.height()) > 1024 { let k = im.width().max(im.height()) as f32 / 1024.0; image::imageops::resize(&im, (im.width() as f32 / k) as u32, (im.height() as f32 / k) as u32, image::imageops::FilterType::Triangle) } else { im };
+    let mut b = Cursor::new(vec![]);
+    im.write_to(&mut b, image::ImageFormat::Png)?;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b.into_inner())))
+}
+/// Модель із гри та текстури: спершу з папки проєкту, інакше з архіву.
+#[tauri::command(async)]
+fn project_scene(s: State<App>, id: String) -> Res<Scene> {
+    say((|| {
+        let p = s.project(&id)?;
+        let _g = s.op.lock().unwrap();
+        let r = open(&p.archive)?;
+        let load = |n: String| r.entries().iter().find(|e| e.path.rsplit('/').next().unwrap().eq_ignore_ascii_case(&n)).map(|e| Model::parse(&r.read(e)?)).transpose();
+        let body = match load(format!("{}_hi.ydr", p.weapon))? { Some(m) => m, None => load(format!("{}.ydr", p.weapon))?.context("у цьому архіві немає моделі зброї, тому 3D-перегляд недоступний")? };
+        let clip = body.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
+        let mut parts = vec![Part { model: body, at: [0.0; 3] }];
+        if let (Some(at), Some(model)) = (clip, load(format!("{}_mag1.ydr", p.weapon))?) { parts.push(Part { model, at }) }
+        let mut files = ytds(&r, &p.weapon)?;
+        for f in project::files(&p.dir)?.iter().filter(|f| ext(f) == "ytd") { files.insert(0, (String::new(), Ytd::parse(&fs::read(f)?)?)) }
+        let mut textures = HashMap::new();
+        for n in parts.iter().flat_map(|p| &p.model.meshes).flat_map(|m| [&m.diffuse, &m.normal]).flatten() {
+            let k = n.to_lowercase();
+            if textures.contains_key(&k) { continue }
+            let own = p.dir.join(format!("{k}.png"));
+            let mine = project::files(&p.dir)?.into_iter().find(|f| f.file_name() == own.file_name() || clean(f) == k && ext(f) == "png");
+            let im = match mine {
+                Some(f) => Some(image::open(f)?.to_rgba8()),
+                None => files.iter().flat_map(|(_, y)| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0)),
+            };
+            if let Some(im) = im { textures.insert(k, data_url(im)?); }
+        }
+        Ok(Scene { parts, textures })
+    })())
+}
+
+fn copy_in(from: &Path, to: &Path) -> Result<()> {
+    let tmp = to.with_extension("part");
+    fs::copy(from, &tmp)?;
+    fs::rename(&tmp, to)?;
+    // Свіжа дата, щоб спостерігач точно помітив файл.
+    fs::File::options().write(true).open(to)?.set_modified(SystemTime::now())?;
+    Ok(())
+}
+/// Копіює файли в проєкт. Повертає ті, для яких треба обрати текстуру вручну.
+#[tauri::command(async)]
+fn add_files(s: State<App>, id: String, paths: Vec<PathBuf>, texture: Option<String>) -> Res<Vec<PathBuf>> {
+    say((|| {
+        let p = s.project(&id)?;
+        let files = { let _g = s.op.lock().unwrap(); ytds(&open(&p.archive)?, &p.weapon)? };
+        let mut ask = vec![];
+        for f in paths {
+            ensure!(["png", "ytd"].contains(&ext(&f).as_str()), "{}: потрібен PNG або YTD", f.file_name().unwrap_or_default().to_string_lossy());
+            let t = match &texture { Some(t) => Some(format!("{}.png", files.iter().flat_map(|f| &f.1.textures).find(|x| x.name.eq_ignore_ascii_case(t)).context("немає такої текстури")?.name)), None => target(&files, &f) };
+            match t { Some(t) => copy_in(&f, &p.dir.join(t))?, None if ext(&f) == "png" => ask.push(f), None => anyhow::bail!("{}: цей YTD не від обраної зброї", f.file_name().unwrap_or_default().to_string_lossy()) }
+        }
+        Ok(ask)
+    })())
+}
+#[tauri::command(async)]
+fn open_folder(app: AppHandle, s: State<App>, id: String) -> Res<()> {
+    say((|| Ok(app.opener().open_path(s.project(&id)?.dir.to_string_lossy(), None::<&str>)?))())
+}
+/// Після відкату автовставка вимикається, інакше скін одразу повернувся б.
+#[tauri::command(async)]
+fn rollback(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<usize> {
+    say((|| {
+        let p = s.project(&id)?;
+        ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
+        let _g = s.op.lock().unwrap();
+        let file = open(&p.archive)?.file;
+        s.edit(|c| { c.projects.iter_mut().filter(|x| Rpf::open(&x.archive).is_ok_and(|r| r.file == file)).for_each(|x| x.auto = false); Ok(()) })?;
+        let (j, mut n) = (Journal::new(&file), 0);
+        while j.rollback_last()?.is_some() { n += 1; if !all { break } }
+        s.set(&app, &id, "paused", if all { "Файли гри повернуто" } else { "Останню зміну скасовано" }, vec![]);
+        Ok(n)
+    })())
+}
+
+/// Забирає з «Завантажень» нові файли, назви яких підходять до проєкту.
+fn pull_downloads(app: &AppHandle, p: &Project, since: &mut SystemTime) -> Result<()> {
+    let from = *since;
+    let fresh: Vec<_> = fs::read_dir(app.path().download_dir()?)?.filter_map(|e| Some(e.ok()?.path()))
+        .filter(|f| ["png", "ytd"].contains(&ext(f).as_str()) && clean(f).starts_with(&p.weapon))
+        .filter(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > from && t.elapsed().is_ok_and(|e| e > Duration::from_millis(900)))).collect();
+    if fresh.is_empty() { return Ok(()) }
+    let files = ytds(&open(&p.archive)?, &p.weapon)?;
+    for f in fresh {
+        *since = (*since).max(f.metadata()?.modified()?);
+        if let Some(t) = target(&files, &f) { copy_in(&f, &p.dir.join(t))? }
+    }
+    Ok(())
+}
+
+fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: bool) -> Result<()> {
+    let _g = s.op.lock().unwrap();
+    if p.downloads { let _ = pull_downloads(app, p, since); }
+    let now: HashMap<_, _> = project::files(&p.dir)?.into_iter().filter_map(|f| { let t = f.metadata().ok()?.modified().ok()?; Some((f, t)) }).collect();
+    let old = s.seen.lock().unwrap().get(&p.id).cloned().unwrap_or_default();
+    let mut fresh: Vec<_> = now.iter().filter(|(f, t)| old.get(*f) != Some(t)).map(|(f, _)| f.clone()).collect();
+    if fresh.is_empty() || now.values().any(|t| t.elapsed().is_ok_and(|e| e < Duration::from_millis(900))) { return Ok(()) }
+    // Після помилки повторюємо всі файли, бо жоден із них не потрапив у гру.
+    if s.status.lock().unwrap().get(&p.id).is_some_and(|x| x.phase == "error") { fresh = now.keys().cloned().collect() }
+    fresh.sort();
+    let names = || fresh.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    if running {
+        if s.status.lock().unwrap().get(&p.id).map_or(true, |x| x.phase != "waiting" || x.lines != names()) {
+            s.set(app, &p.id, "waiting", "Чекаємо, поки закриєте гру або OpenIV", names());
+        }
+        return Ok(());
+    }
+    s.set(app, &p.id, "working", "Вставляємо в гру", names());
+    // Помилковий файл не пробуємо знову, доки його не змінять.
+    s.seen.lock().unwrap().insert(p.id.clone(), now);
+    let r = open(&p.archive)?;
+    let (items, log) = project::build(&r, &fresh)?;
+    if items.is_empty() {
+        s.set(app, &p.id, "applied", "Ці текстури вже в грі", names());
+    } else {
+        r.replace(&format!("{}: {}", p.name, names().join(", ")), &items)?;
+        s.set(app, &p.id, "applied", "Скін у грі", log);
+    }
+    Ok(())
+}
+
+fn watch(app: AppHandle) {
+    let start = SystemTime::now();
+    let mut since: HashMap<String, SystemTime> = HashMap::new();
+    let mut was = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(700));
+        let s = app.state::<App>();
+        let running = game_running();
+        if was != Some(running) { let _ = app.emit("running", running); was = Some(running) }
+        let list = s.config.lock().unwrap().projects.clone();
+        for p in list.iter().filter(|p| p.auto) {
+            if let Err(e) = tick(&app, &s, p, since.entry(p.id.clone()).or_insert(start), running) {
+                let text = format!("{e:#}");
+                if s.status.lock().unwrap().get(&p.id).map_or(true, |x| x.text != text) { s.set(&app, &p.id, "error", text, vec![]) }
+            }
+        }
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_config_dir()?;
+            fs::create_dir_all(&dir)?;
+            let path = dir.join("config.json");
+            let config = match fs::read(&path) {
+                Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| { let _ = fs::copy(&path, dir.join("config.broken.json")); Config::default() }),
+                Err(_) => Config::default(),
+            };
+            app.manage(App { path, config: Mutex::new(config), ..Default::default() });
+            let h = app.handle().clone();
+            std::thread::spawn(move || watch(h));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![boot, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback])
+        .run(tauri::generate_context!())
+        .expect("не вдалося запустити HUD+ ModHub");
+}

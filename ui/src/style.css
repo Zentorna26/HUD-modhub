@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+html { background: #0E1513; color-scheme: dark }
+body { @apply font-body text-body-md text-on-surface antialiased select-none }
+.grid-bg { background-image: linear-gradient(to right, rgba(60,74,70,.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(60,74,70,.16) 1px, transparent 1px); background-size: 40px 40px }
+.glow { box-shadow: 0 0 24px rgba(87,241,219,.12) }
+@layer components {
+  .card { @apply rounded-lg bg-surface-container/80 border border-outline-variant/70 }
+  .mono { @apply font-mono text-mono-sm text-on-surface-variant tabular-nums }
+  .btn { @apply inline-flex items-center justify-center gap-gutter-xs rounded-md font-label transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 }
+  .btn-1 { @apply btn px-gutter-lg py-gutter-sm bg-primary text-on-primary text-label-lg enabled:hover:bg-secondary }
+  .btn-2 { @apply btn px-gutter-md py-gutter-sm bg-surface-container-high/80 border border-outline-variant text-on-surface text-label-sm enabled:hover:border-primary/60 enabled:hover:text-primary }
+  .field { @apply w-full px-gutter-md py-gutter-sm rounded-md bg-surface-container-lowest/90 border border-outline-variant text-on-surface text-body-md placeholder:text-outline focus:border-primary focus:ring-0 }
+  .check { @apply h-5 w-5 shrink-0 rounded-sm bg-surface-container-lowest border-outline-variant text-primary focus:ring-primary/50 focus:ring-offset-0 }
+}
+::-webkit-scrollbar { width: 10px } ::-webkit-scrollbar-thumb { background: #3C4A46; border-radius: 5px; border: 2px solid #0E1513 }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important } }

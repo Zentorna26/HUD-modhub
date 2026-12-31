@@ -1,0 +1,268 @@
+//! RPF7 без шифрування змісту (OPEN або NONE): такі архіви лишає після збереження OpenIV.
+//! Підтримує вкладені архіви: dlc.rpf/x64/models/cdimages/weapons.rpf/файл.ytd
+use crate::journal::{Journal, Patch};
+use anyhow::{bail, ensure, Context, Result};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+const BLOCK: u64 = 512;
+const DIR: u32 = 0x7FFF_FF00;
+const OPEN: u32 = 0x4E45_504F;
+const RSC7: &[u8; 4] = b"RSC7";
+const MAX_RES: usize = 0xFF_FFFF;
+
+fn up(v: u64) -> u64 {
+    v.div_ceil(BLOCK) * BLOCK
+}
+fn u32at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Dir { first: u32, count: u32 },
+    /// Звичайний файл: size = 0 означає, що дані не стиснуто.
+    Bin { plain: u32, enc: u32 },
+    Res { sys: u32, gfx: u32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub path: String,
+    pub kind: Kind,
+    index: usize,
+    /// Зсув і розмір від початку свого архіву.
+    off: u64,
+    pub size: u64,
+}
+
+struct Level {
+    base: u64,
+    toc_end: u64,
+    entries: Vec<Entry>,
+}
+
+pub struct Rpf {
+    pub file: PathBuf,
+    levels: Vec<Level>,
+    /// Індекс вкладеного архіву в записах попереднього рівня.
+    chain: Vec<usize>,
+}
+
+fn read_at(f: &mut File, off: u64, len: usize) -> Result<Vec<u8>> {
+    let mut b = vec![0; len];
+    f.seek(SeekFrom::Start(off))?;
+    f.read_exact(&mut b).context("архів обірваний")?;
+    Ok(b)
+}
+
+fn level(f: &mut File, base: u64, limit: u64) -> Result<Level> {
+    let h = read_at(f, base, 16)?;
+    ensure!(&h[..4] == b"7FPR", "це не архів GTA V (RPF7)");
+    let (n, names_len, enc) = (u32at(&h, 4) as usize, u32at(&h, 8) as usize, u32at(&h, 12));
+    ensure!(enc == OPEN || enc == 0, "зміст архіву зашифровано Rockstar. Відкрийте його в OpenIV у режимі редагування та замініть будь-який файл, після цього HUD+ зможе з ним працювати");
+    ensure!(n > 0 && (n as u64) * 16 + names_len as u64 <= limit, "пошкоджений зміст архіву");
+    let toc = read_at(f, base + 16, n * 16 + names_len)?;
+    let (rows, names) = toc.split_at(n * 16);
+    let name = |o: usize| -> Result<String> {
+        let s = names.get(o..).context("пошкоджена назва")?;
+        let e = s.iter().position(|c| *c == 0).context("пошкоджена назва")?;
+        Ok(String::from_utf8_lossy(&s[..e]).into_owned())
+    };
+    let mut entries = Vec::with_capacity(n);
+    for i in 0..n {
+        let r = &rows[i * 16..i * 16 + 16];
+        let (a, b) = (u32at(r, 8), u32at(r, 12));
+        if u32at(r, 4) == DIR {
+            entries.push(Entry { path: name(u32at(r, 0) as usize)?, kind: Kind::Dir { first: a, count: b }, index: i, off: 0, size: 0 });
+            continue;
+        }
+        let q = u64::from_le_bytes(r[..8].try_into().unwrap());
+        let off = ((q >> 40) & 0x7F_FFFF) * BLOCK;
+        let mut size = (q >> 16) & 0xFF_FFFF;
+        let kind = if q >> 63 == 1 { Kind::Res { sys: a, gfx: b } } else { Kind::Bin { plain: a, enc: b } };
+        if let (Kind::Bin { plain, .. }, 0) = (&kind, size) {
+            size = *plain as u64;
+        }
+        if matches!(kind, Kind::Res { .. }) && size == MAX_RES as u64 {
+            // Великі ресурси тримають справжній розмір у власному заголовку.
+            let h = read_at(f, base + off, 16)?;
+            size = h[7] as u64 | (h[14] as u64) << 8 | (h[5] as u64) << 16 | (h[2] as u64) << 24;
+        }
+        entries.push(Entry { path: name((q & 0xFFFF) as usize)?, kind, index: i, off, size });
+    }
+    // Повні шляхи.
+    let mut stack = vec![(0usize, String::new())];
+    let mut seen = 0;
+    while let Some((i, prefix)) = stack.pop() {
+        seen += 1;
+        ensure!(seen <= n, "пошкоджене дерево папок");
+        let Kind::Dir { first, count } = entries[i].kind else { bail!("пошкоджене дерево папок") };
+        for c in first as usize..first as usize + count as usize {
+            let e = entries.get_mut(c).context("пошкоджене дерево папок")?;
+            e.path = format!("{prefix}{}", e.path);
+            if matches!(e.kind, Kind::Dir { .. }) {
+                stack.push((c, format!("{}/", e.path)));
+            }
+        }
+    }
+    Ok(Level { base, toc_end: up(16 + toc.len() as u64), entries })
+}
+
+impl Rpf {
+    /// Відкриває архів. У шляху можуть бути вкладені архіви.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut file = PathBuf::new();
+        let mut rest = vec![];
+        for c in path.components() {
+            if file.is_file() { rest.push(c.as_os_str().to_string_lossy().into_owned()) } else { file.push(c) }
+        }
+        let mut f = File::open(&file).with_context(|| format!("не знайдено {}", file.display()))?;
+        let len = f.metadata()?.len();
+        let mut levels = vec![level(&mut f, 0, len)?];
+        let (mut chain, mut cur) = (vec![], String::new());
+        for part in rest {
+            if !cur.is_empty() { cur.push('/') }
+            cur += &part;
+            if !part.to_lowercase().ends_with(".rpf") { continue }
+            let l = levels.last().unwrap();
+            let e = l.entries.iter().find(|e| e.path.eq_ignore_ascii_case(&cur)).with_context(|| format!("в архіві немає {cur}"))?;
+            let Kind::Bin { plain, .. } = e.kind else { bail!("{cur} не є архівом") };
+            ensure!(e.size == plain as u64, "вкладений архів стиснуто, такий формат не підтримується");
+            let (i, base, size) = (e.index, l.base + e.off, e.size);
+            levels.push(level(&mut f, base, size)?);
+            chain.push(i);
+            cur.clear();
+        }
+        ensure!(cur.is_empty(), "у архіві немає вкладеного архіву {cur}");
+        Ok(Self { file, levels, chain })
+    }
+    pub fn entries(&self) -> &[Entry] {
+        &self.levels.last().unwrap().entries
+    }
+    /// Нестиснуті вкладені архіви цього рівня.
+    pub fn inner(&self) -> impl Iterator<Item = &Entry> {
+        self.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".rpf") && matches!(e.kind, Kind::Bin { plain, .. } if plain as u64 == e.size))
+    }
+    pub fn find(&self, name: &str) -> Result<&Entry> {
+        self.entries().iter().find(|e| e.path.eq_ignore_ascii_case(name)).with_context(|| format!("в архіві немає файлу {name}"))
+    }
+    /// Читає файл. Ресурси повертаються з правильним заголовком RSC7, як після експорту з OpenIV.
+    pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
+        let mut f = File::open(&self.file)?;
+        let mut b = read_at(&mut f, self.levels.last().unwrap().base + e.off, e.size as usize)?;
+        match e.kind {
+            Kind::Res { sys, gfx } => {
+                ensure!(b.len() > 16, "порожній ресурс");
+                if &b[..4] != RSC7 {
+                    let ver = ((sys >> 28) << 4) | (gfx >> 28);
+                    b[..4].copy_from_slice(RSC7);
+                    b[4..8].copy_from_slice(&ver.to_le_bytes());
+                }
+                b[8..12].copy_from_slice(&sys.to_le_bytes());
+                b[12..16].copy_from_slice(&gfx.to_le_bytes());
+            }
+            Kind::Bin { enc, .. } => ensure!(enc == 0, "файл зашифровано"),
+            Kind::Dir { .. } => bail!("це папка"),
+        }
+        Ok(b)
+    }
+    /// Вільне місце на рівні `l`: дірки, що лишаються після попередніх замін.
+    fn gap(&self, l: usize, need: u64, end: u64) -> Option<u64> {
+        let lv = &self.levels[l];
+        let mut used: Vec<_> = lv.entries.iter().filter(|e| !matches!(e.kind, Kind::Dir { .. }) && e.off < end).map(|e| (e.off, up(e.off + e.size))).collect();
+        used.sort();
+        let mut p = lv.toc_end;
+        for (a, b) in used {
+            if a >= p + need { return Some(p) }
+            p = p.max(b);
+        }
+        (end >= p + need).then_some(p)
+    }
+    /// Готує заміну кількох ресурсів, не чіпаючи архів.
+    pub fn plan(&self, items: &[(String, Vec<u8>)]) -> Result<Vec<Patch>> {
+        let last = self.levels.len() - 1;
+        let lv = &self.levels[last];
+        let file_len = std::fs::metadata(&self.file)?.len();
+        let (inner_len, parent) = match self.chain.last() {
+            Some(i) => { let e = &self.levels[last - 1].entries[*i]; (e.size, Some(e)) }
+            None => (file_len, None),
+        };
+        ensure!(self.levels.len() <= 2, "глибше одного вкладеного архіву запис поки не підтримується");
+        let total: u64 = items.iter().map(|(_, d)| up(d.len() as u64)).sum();
+        let (mut data, mut rows) = (vec![], vec![]);
+        // Одне місце для всіх файлів: дірка або кінець архіву.
+        let start = self.gap(last, total, inner_len).unwrap_or_else(|| up(inner_len));
+        let grown = (start + total).max(inner_len);
+        let mut at = start;
+        for (name, d) in items {
+            let e = self.find(name)?;
+            ensure!(matches!(e.kind, Kind::Res { .. }), "{name}: замінювати можна лише ресурси");
+            ensure!(d.len() > 16 && &d[..4] == RSC7, "{name}: файл пошкоджено, немає заголовка RSC7");
+            ensure!(d.len() < MAX_RES, "{name}: файл завеликий (понад 16 МБ)");
+            ensure!(at / BLOCK < 0x7F_FFFF, "архів завеликий (понад 4 ГБ)");
+            let mut padded = d.clone();
+            padded.resize(up(d.len() as u64) as usize, 0);
+            let old = std::fs::File::open(&self.file).map_err(Into::into).and_then(|mut f| read_at(&mut f, lv.base + 16 + e.index as u64 * 16, 16))?;
+            let q = u64::from_le_bytes(old[..8].try_into().unwrap());
+            let nq = (q & 0xFFFF) | (d.len() as u64) << 16 | (at / BLOCK) << 40 | 1 << 63;
+            let mut row = nq.to_le_bytes().to_vec();
+            row.extend_from_slice(&d[8..16]);
+            rows.push((e.index as u64, row));
+            data.push((at, padded));
+            at += up(d.len() as u64);
+        }
+        let mut out = vec![];
+        let mut base = lv.base;
+        let mut outer_row = None;
+        if let (Some(p), true) = (parent, grown > inner_len) {
+            let outer = &self.levels[last - 1];
+            // Чи є одразу за вкладеним архівом вільне місце для росту?
+            let next = outer.entries.iter().filter(|e| !matches!(e.kind, Kind::Dir { .. }) && e.off > p.off && e.off < file_len).map(|e| e.off).min();
+            let room = next.map_or(true, |n| up(p.off + grown) <= n);
+            ensure!(grown <= u32::MAX as u64, "вкладений архів завеликий");
+            let new_off = if room { p.off } else { up(file_len - outer.base) };
+            if !room {
+                let mut f = File::open(&self.file)?;
+                let mut copy = read_at(&mut f, base, inner_len as usize)?;
+                copy.resize(up(inner_len) as usize, 0);
+                base = outer.base + new_off;
+                out.push(Patch { offset: base, data: copy });
+            }
+            ensure!(new_off / BLOCK < 0x7F_FFFF, "архів завеликий (понад 4 ГБ)");
+            let ro = outer.base + 16 + p.index as u64 * 16;
+            let old = read_at(&mut File::open(&self.file)?, ro, 16)?;
+            let q = u64::from_le_bytes(old[..8].try_into().unwrap());
+            let mut row = ((q & 0xFF_FFFF_FFFF) | (new_off / BLOCK) << 40).to_le_bytes().to_vec();
+            row.extend_from_slice(&(grown as u32).to_le_bytes());
+            row.extend_from_slice(&old[12..16]);
+            outer_row = Some(Patch { offset: ro, data: row });
+        }
+        out.extend(data.into_iter().map(|(o, data)| Patch { offset: base + o, data }));
+        out.extend(rows.into_iter().map(|(i, data)| Patch { offset: base + 16 + i * 16, data }));
+        out.extend(outer_row);
+        Ok(out)
+    }
+    pub fn replace(&self, label: &str, items: &[(String, Vec<u8>)]) -> Result<u32> {
+        let j = Journal::new(&self.file);
+        let id = j.commit(label, &self.plan(items)?)?;
+        // Перечитуємо архів і звіряємо байти. Якщо щось не так, повертаємо як було.
+        let check = || -> Result<()> {
+            let mut p = self.file.clone();
+            for (l, i) in self.chain.iter().enumerate() {
+                p.push(&self.levels[l].entries[*i].path);
+            }
+            let r = Rpf::open(&p)?;
+            for (n, d) in items {
+                ensure!(&r.read(r.find(n)?)? == d, "{n}: після запису вміст не збігається");
+            }
+            Ok(())
+        };
+        if let Err(e) = check() {
+            j.rollback_last()?;
+            return Err(e.context("перевірка не пройшла, архів повернуто до попереднього стану"));
+        }
+        Ok(id)
+    }
+}

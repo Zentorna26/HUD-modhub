@@ -1,0 +1,53 @@
+import add from '@material-symbols/svg-400/outlined/add.svg?raw';
+import check from '@material-symbols/svg-400/outlined/check_circle.svg?raw';
+import close from '@material-symbols/svg-400/outlined/close.svg?raw';
+import deleteI from '@material-symbols/svg-400/outlined/delete.svg?raw';
+import folder from '@material-symbols/svg-400/outlined/folder_open.svg?raw';
+import history from '@material-symbols/svg-400/outlined/history.svg?raw';
+import radar from '@material-symbols/svg-400/outlined/radar.svg?raw';
+import search from '@material-symbols/svg-400/outlined/search.svg?raw';
+import settings from '@material-symbols/svg-400/outlined/settings.svg?raw';
+import sync from '@material-symbols/svg-400/outlined/sync.svg?raw';
+import upload from '@material-symbols/svg-400/outlined/upload.svg?raw';
+import warning from '@material-symbols/svg-400/outlined/warning.svg?raw';
+import { useEffect, useRef, type ReactNode } from 'react';
+
+const ICONS = { add, check, close, delete: deleteI, folder, history, radar, search, settings, sync, upload, warning };
+export type IconName = keyof typeof ICONS;
+export const Icon = ({ n, className = 'text-title-md' }: { n: IconName; className?: string }) => (
+  <span aria-hidden className={`inline-block shrink-0 w-[1.15em] h-[1.15em] [&>svg]:w-full [&>svg]:h-full [&>svg]:fill-current ${className}`} dangerouslySetInnerHTML={{ __html: ICONS[n] }} />
+);
+
+export const Ticks = () => (
+  <>{['top-2 left-2 border-t border-l', 'top-2 right-2 border-t border-r', 'bottom-2 left-2 border-b border-l', 'bottom-2 right-2 border-b border-r'].map((c) => (
+    <span key={c} aria-hidden className={`pointer-events-none absolute w-2.5 h-2.5 border-primary/60 ${c}`} />
+  ))}</>
+);
+
+export const Logo = () => (
+  <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-primary-container border border-primary/50 text-primary">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden><path d="M12 2L20 7V17L12 22L4 17V7L12 2Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /><path d="M12 7L16 9.5V14.5L12 17L8 14.5V9.5L12 7Z" fill="currentColor" fillOpacity=".35" /></svg>
+  </span>
+);
+
+export const Head = ({ over, note, title, text }: { over: string; note: string; title: string; text: string }) => (
+  <div className="flex flex-col justify-center gap-gutter-xs min-w-0">
+    <div className="flex items-center gap-gutter-sm"><span className="font-mono text-mono-sm text-primary">{over}</span><span className="text-outline">/</span><span className="mono">{note}</span></div>
+    <h1 className="font-display text-display-lg text-balance break-words">{title}</h1>
+    <p className="text-on-surface-variant max-w-prose text-pretty">{text}</p>
+  </div>
+);
+
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return (
+    <dialog ref={ref} onClose={onClose} onCancel={onClose} aria-label={title} className="m-auto w-full max-w-2xl rounded-lg bg-surface-container border border-primary/50 glow p-0 text-on-surface backdrop:bg-surface-dim/80">
+      <div className="flex flex-col gap-gutter-md p-gutter-lg max-h-[84vh]">
+        <header className="flex items-center justify-between"><h2 className="font-headline text-headline-md">{title}</h2>
+          <button aria-label="Закрити" className="btn-2 !px-2" onClick={onClose}><Icon n="close" /></button></header>
+        {children}
+      </div>
+    </dialog>
+  );
+}
