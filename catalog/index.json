@@ -21,6 +21,25 @@
  },
  {
   "format": 1,
+  "id": "royal-gold-heavy-revolver",
+  "name": "Royal Gold",
+  "author": "HUD+",
+  "version": "1.0.0",
+  "category": "gunpack",
+  "description": "Heavy Revolver у темно-синій емалі з золотим гравіюванням і бордовим руків’ям.",
+  "weapon": "w_pi_revolver",
+  "archive": "update/x64/dlcpacks/mpapartment/dlc.rpf/x64/models/cdimages/weapons.rpf",
+  "files": {
+   "cover.jpg": "4c5d2888ae1b350720eaf8dc431bd9bc76db21d99bb8c9e77f234472b51e4738",
+   "textures/w_pi_revolver_dpal.png": "4e1c551f7dc88138a948186ea82b2a3e5838f786603ed2dad5763a4a2cbda696",
+   "textures/w_pi_revolver.png": "e07d712f6a9f1211a3bc123a371950ca075218ee59dcafa167f2a64689c6ddd7"
+  },
+  "file": "royal-gold-1.0.0.hudmod",
+  "sha256": "bacea4ced0ad6ebbd6a4854420605044c2d15918139f84b44caf5a255808025a",
+  "size": 1403732
+ },
+ {
+  "format": 1,
   "id": "winter-solstice-special-carbine",
   "name": "Winter Solstice",
   "author": "HUD+",
