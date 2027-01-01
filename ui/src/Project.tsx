@@ -1,7 +1,7 @@
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, fileName, mb, role, shortPath, type Project, type Standard, type Status, type View } from './api';
+import { api, fileName, mb, role, shortPath, modOf, type Mod, type Project, type Standard, type Status, type View } from './api';
 import { GlowPanel, useGlow } from './Glow';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
@@ -23,7 +23,7 @@ export async function flip(p: Project, on: boolean) {
   return r.stuck ? 'Вимкнено, але ці самі файли стояли в грі ще до HUD+, тому вигляд не зміниться' : r.left.length ? `Скін вимкнено. На цій зброї лишилося: ${r.left.join(', ')}` : 'Скін прибрано з гри';
 }
 
-export function ProjectScreen({ p, status, author, running, reload, say, back }: { back: Back; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+export function ProjectScreen({ p, mods, toMods, status, author, running, reload, say, back }: { back: Back; /** Мод, уже зібраний із цього проєкту. */ mods: Mod[]; toMods: (p: Project) => Promise<void>; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [view, setView] = useState<View | null>(null);
   const [rev, setRev] = useState(0);
   const [std, setStd] = useState<Standard | null>(null);
@@ -31,6 +31,11 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
   const [side, setSide] = useState<'std' | 'mine' | null>(null);
   const [zoom, setZoom] = useState<{ name: string; image: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  // Картинка скіна для списку проєктів і обкладинка мода.
+  const snap = useRef(0);
+  const shot = (mine: boolean) => { clearTimeout(snap.current); if (mine) snap.current = window.setTimeout(() => { const c = shoot.current?.(); if (c) api.setCover(p.id, c).catch(() => {}); }, 500); };
+  useEffect(() => () => clearTimeout(snap.current), []);
   const [drop, setDrop] = useState(false);
   const [ask, setAsk] = useState<string[]>([]);
   const [pack, setPack] = useState(false);
@@ -115,6 +120,7 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
         </div>
         <div className="flex flex-wrap gap-gutter-sm">
           <button className="btn-2" onClick={() => api.openFolder(p.id).catch(fail)}><Icon n="folder" />Папка проєкту</button>
+          <button className="btn-2" disabled={!own || adding} title={own ? 'Зберегти скін у бібліотеці, щоб вмикати його там і збирати паки' : 'Спершу додайте свій скін'} onClick={() => { setAdding(true); void toMods(p).finally(() => setAdding(false)); }}><Icon n="library" />{adding ? 'Додаємо…' : modOf(mods, p) ? 'Оновити в «Моїх модах»' : 'В «Мої моди»'}</button>
           <button className="btn-2" onClick={() => setPack(true)}><Icon n="box" />Зібрати мод</button>
           <button className="btn-1" onClick={pick}><Icon n="add" />Додати скін</button>
         </div>
@@ -150,7 +156,7 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
           <header className="flex flex-wrap items-center justify-between gap-gutter-sm"><h2 className="font-headline text-headline-md">Перегляд</h2>
             {!noStd && <div role="group" aria-label="Що показувати" className="flex gap-gutter-xs p-gutter-xs rounded-full border border-outline-variant/60 bg-surface-container-low">{([['std', 'Стандартна'], ['mine', own ? 'Мій скін' : 'Зараз у грі']] as const).map(([k, t]) => <button key={k} aria-pressed={now === k} onClick={() => setSide(k)} className={`btn px-gutter-md py-1 !rounded-full text-label-sm border ${now === k ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>)}</div>}
           </header>
-          {view && <Preview id={p.id} rev={rev} load={now === 'std' ? api.standardScene : api.scene} shoot={shoot} glow={now === 'std' ? undefined : glow.values} hot={now === 'std' ? null : glow.hot} found={glow.setFound} />}
+          {view && <Preview id={p.id} rev={rev} load={now === 'std' ? api.standardScene : api.scene} shoot={shoot} glow={now === 'std' ? undefined : glow.values} hot={now === 'std' ? null : glow.hot} found={(f) => { glow.setFound(f); shot(now === 'mine' && own); }} />}
           {now === 'mine' && <div className="flex flex-col max-h-[300px] empty:hidden"><GlowPanel g={glow} active={p.auto} running={running} say={say} saved={reload} /></div>}
           <p className="mono">{now === 'std' && std ? `Стандартні файли: ${shortPath(std.from)}` : 'Крутіть мишею, наближуйте коліщатком'}</p>
         </article>

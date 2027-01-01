@@ -1,7 +1,7 @@
 //! Розділи редуксу як окремі моди та власні редукси, зібрані з частин.
-use crate::{open, pack::{self, Manifest}, redux, say, App, Res};
-use anyhow::{bail, ensure};
-use hudplus::{layers::Bases, rpf::{Kind, Rpf}};
+use crate::{ext, open, pack::{self, Manifest}, redux, say, App, Res};
+use anyhow::{bail, ensure, Context};
+use hudplus::{layers::Bases, rpf::{Kind, Rpf}, ytd::Ytd};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::PathBuf};
@@ -83,6 +83,71 @@ pub fn build_save(s: State<App>, id: Option<String>, name: String, parts: Vec<St
         })
     })())
 }
+/// Що саме міняє частина редуксу.
+#[derive(Default)]
+struct Hits { /** Цілі файли: місце в грі або назва файлу зброї. */ files: BTreeMap<String, String>, /** Окремі текстури (PNG). */ png: BTreeMap<String, String>, /** Текстури всередині цілих .ytd. */ inside: BTreeSet<String> }
+impl Hits {
+    fn skin(files: &[PathBuf]) -> Self {
+        let mut h = Self::default();
+        for f in files {
+            let (leaf, stem) = (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), crate::stem(f));
+            if ext(f) == "png" { h.png.insert(stem.to_lowercase(), leaf); continue }
+            if ext(f) == "ytd" { if let Some(y) = fs::read(f).ok().and_then(|b| Ytd::parse(&b).ok()) { h.inside.extend(y.textures.iter().map(|t| t.name.to_lowercase())) } }
+            h.files.insert(leaf.to_lowercase(), leaf);
+        }
+        h
+    }
+    fn section(m: &Manifest) -> Self {
+        Self { files: m.places.values().map(|p| (p.to_lowercase(), p.rsplit(['/', '|']).next().unwrap_or(p).to_string())).collect(), ..Default::default() }
+    }
+    fn meet(&self, o: &Self) -> Vec<String> {
+        let mut v: BTreeSet<String> = self.files.iter().filter(|(k, _)| o.files.contains_key(*k)).map(|(_, n)| n.clone()).collect();
+        v.extend(self.png.iter().filter(|(k, _)| o.png.contains_key(*k) || o.inside.contains(*k)).map(|(_, n)| n.clone()));
+        v.extend(o.png.iter().filter(|(k, _)| self.inside.contains(*k)).map(|(_, n)| n.clone()));
+        v.into_iter().collect()
+    }
+}
+#[derive(Serialize)]
+pub struct Clash { a: String, b: String, files: Vec<String> }
+/// Пари частин редуксу, які міняють ті самі файли або текстури.
+#[tauri::command(async)]
+pub fn build_clashes(app: AppHandle, s: State<App>, id: String) -> Res<Vec<Clash>> {
+    say((|| {
+        let _g = s.op.lock().unwrap();
+        let c = s.config.lock().unwrap().clone();
+        let b = c.builds.iter().find(|b| b.id == id).context("редукс не знайдено")?;
+        // Частину, файлів якої зараз немає, просто пропускаємо.
+        let all: Vec<(&String, Hits)> = b.parts.iter().filter_map(|p| {
+            let (kind, id) = p.split_once(':')?;
+            if kind == "project" { return Some((p, Hits::skin(&hudplus::project::files(&c.projects.iter().find(|x| x.id == id)?.dir).ok()?))) }
+            let m = c.mods.iter().find(|m| m.manifest.id == id)?;
+            Some((p, if m.manifest.places.is_empty() { Hits::skin(&crate::mods::files(&app, id).ok()?) } else { Hits::section(&m.manifest) }))
+        }).collect();
+        let mut out = vec![];
+        for (i, (a, x)) in all.iter().enumerate() { for (b, y) in &all[i + 1..] { let files = x.meet(y); if !files.is_empty() { out.push(Clash { a: a.to_string(), b: b.to_string(), files }) } } }
+        Ok(out)
+    })())
+}
 /// Прибирає лише сам список: частини лишаються в «Моїх модах» і проєктах.
 #[tauri::command(async)]
 pub fn build_forget(s: State<App>, id: String) -> Res<()> { say(s.edit(|c| { c.builds.retain(|b| b.id != id); Ok(()) })) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn meeting_points() {
+        let f = |v: &[&str]| Hits::skin(&v.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(f(&["a/w_x.png", "a/w_x_hi.ydr"]).meet(&f(&["b/W_X.png", "b/w_y_hi.ydr"])), ["w_x.png"]);
+        assert_eq!(f(&["w_x_hi.ydr"]).meet(&f(&["w_x_hi.ydr", "w_x.png"])), ["w_x_hi.ydr"]);
+        // Звичайний і +hi файли різні.
+        assert!(f(&["w_x.ytd"]).meet(&f(&["w_x+hi.ytd"])).is_empty());
+        let mut whole = f(&["w_x.ytd"]);
+        whole.inside.insert("w_x_mag".into());
+        assert!(whole.meet(&f(&["w_x_mag.png"])) == ["w_x_mag.png"] && f(&["w_x_mag.png"]).meet(&whole) == ["w_x_mag.png"]);
+        let s = |p: &str| Hits::section(&Manifest { places: [("1".to_string(), p.to_string())].into(), ..Default::default() });
+        // Однакова назва в різних місцях гри — не той самий файл.
+        assert!(s("u.rpf|a.rpf|hud.ytd").meet(&s("u.rpf|b.rpf|hud.ytd")).is_empty());
+        assert_eq!(s("u.rpf||a/Hud.ytd").meet(&s("u.rpf||a/hud.ytd")), ["Hud.ytd"]);
+    }
+}

@@ -257,7 +257,7 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
         if let Err(e) = put { undo(); return Err(e) }
         let mut next = cfg.clone();
         if let Some(i) = prev { next.mods.remove(i); }
-        let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.is_none() { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
+        let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.as_deref() != Some("top") { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
         new.enabled = true;
         next.mods.insert(at, new);
         push(&app, &next, &cfg, &todo, &m.name, undo)?;
@@ -442,18 +442,21 @@ pub fn mods_pack(app: AppHandle, s: State<App>, ids: Vec<String>, projects: Opti
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp)?;
         let mut v = vec![];
-        for m in c.mods.iter().filter(|m| ids.contains(&m.manifest.id)) {
+        let from: Vec<&crate::Project> = c.projects.iter().filter(|p| projects.iter().flatten().any(|i| *i == p.id)).collect();
+        // Якщо вибрано і проєкт, і мод із нього, беремо проєкт: він новіший.
+        let twin: Vec<String> = from.iter().map(|p| identity(&c, p).id).collect();
+        for m in c.mods.iter().filter(|m| ids.contains(&m.manifest.id) && !twin.contains(&m.manifest.id)) {
             let d = home.join(&m.manifest.id);
             let f = tmp.join(format!("{}-{}.hudmod", m.manifest.id, m.manifest.version));
             pack::write(Manifest { pack: info.name.clone(), ..m.manifest.clone() }, &pack::stored(&d, &m.manifest)?, fs::read(d.join("cover.jpg")).ok(), &f).with_context(|| m.manifest.name.clone())?;
             v.push(f);
         }
-        for p in c.projects.iter().filter(|p| projects.iter().flatten().any(|i| *i == p.id)) {
+        for p in from {
             let files = crate::glow::bake(&app, hudplus::project::files(&p.dir)?, &p.glow)?;
             ensure!(!files.is_empty(), "{}: у проєкті ще немає вашого скіна", p.name);
             let m = Manifest { name: p.name.trim().into(), author: info.author.clone(), version: info.version.clone(), category: "gunpack".into(), pack: info.name.clone(), ..identity(&c, p) };
             let f = tmp.join(format!("{}-{}.hudmod", m.id, m.version));
-            pack::write(m, &files, None, &f).with_context(|| p.name.clone())?;
+            pack::write(m, &files, cover_of(&app, &p.id), &f).with_context(|| p.name.clone())?;
             v.push(f);
         }
         ensure!(!v.is_empty(), "не вибрано жодного скіна");
@@ -555,4 +558,62 @@ fn identity(c: &Config, p: &crate::Project) -> Manifest {
         id: format!("{}-{}", slug.chars().take(40).collect::<String>(), p.id), weapon: p.weapon.clone(),
         archive: c.game.as_ref().and_then(|g| p.archive.strip_prefix(g).ok()).map(|a| a.to_string_lossy().replace('\\', "/")).unwrap_or_default(), ..Default::default()
     }
+}
+fn cover_file(app: &AppHandle, id: &str) -> Result<PathBuf> {
+    ensure!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()), "неправильний проєкт");
+    Ok(app.path().app_local_data_dir()?.join("covers").join(format!("{id}.jpg")))
+}
+fn cover_of(app: &AppHandle, id: &str) -> Option<Vec<u8>> { fs::read(cover_file(app, id).ok()?).ok().filter(|b| b.starts_with(&[0xFF, 0xD8, 0xFF]) && b.len() < 3 << 20) }
+/// Знімок 3D-перегляду: картинка для списку проєктів і обкладинка мода.
+#[tauri::command(async)]
+pub fn project_cover(app: AppHandle, s: State<App>, id: String, cover: String) -> Res<()> {
+    say((|| {
+        s.project(&id)?;
+        let b = STANDARD.decode(cover.strip_prefix("data:image/jpeg;base64,").context("неправильна обкладинка")?)?;
+        ensure!(b.len() < 3 << 20, "обкладинка завелика");
+        let f = cover_file(&app, &id)?;
+        fs::create_dir_all(f.parent().unwrap())?;
+        Ok(fs::write(f, b)?)
+    })())
+}
+#[tauri::command(async)]
+pub fn project_covers(app: AppHandle, s: State<App>) -> Res<BTreeMap<String, String>> {
+    let v = s.config.lock().unwrap().projects.clone();
+    Ok(v.iter().filter_map(|p| Some((p.id.clone(), jpg(&cover_of(&app, &p.id)?)?))).collect())
+}
+/// Кладе скін із проєкту в «Мої моди». Повторно — оновлює той самий мод. Повертає true, якщо мод уже був.
+#[tauri::command(async)]
+pub fn project_mod(app: AppHandle, s: State<App>, id: String) -> Res<bool> {
+    let made = (|| -> Result<(PathBuf, bool, bool)> {
+        let p = s.project(&id)?;
+        let _g = s.op.lock().unwrap();
+        let c = s.config.lock().unwrap().clone();
+        let files = crate::glow::bake(&app, hudplus::project::files(&p.dir)?, &p.glow)?;
+        ensure!(!files.is_empty(), "у проєкті ще немає вашого скіна. Спершу додайте свою текстуру або модель");
+        let base = identity(&c, &p);
+        let old = c.mods.iter().find(|m| m.manifest.id == base.id);
+        let version = old.and_then(|o| crate::update::numbers(&o.manifest.version)).map_or("1.0.0".into(), |v| format!("{}.{}.{}", v[0], v[1], v[2] + 1));
+        let author = c.author.clone().filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "не вказано".into());
+        let m = Manifest { name: p.name.trim().into(), author, version, category: "gunpack".into(), ..base };
+        let to = cache(&app)?.join(format!("own-{}.hudmod", p.id));
+        let keep = old.and_then(|o| fs::read(root(&app).ok()?.join(&o.manifest.id).join("cover.jpg")).ok());
+        let m = pack::write(m, &files, cover_of(&app, &p.id).or(keep), &to)?;
+        if old.is_some_and(|o| o.enabled) { return Ok((to, true, true)) }
+        // Вимкнений мод гри не торкається, тож досить замінити файли.
+        let (home, staged) = (root(&app)?.join(&m.id), cache(&app)?.join("staged"));
+        let m = pack::unpack(&to, &staged)?;
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home)?;
+        for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, home.join(f.file_name().unwrap()))?; }
+        let _ = fs::remove_dir_all(&staged);
+        let had = old.is_some();
+        s.edit(|c| {
+            match c.mods.iter_mut().find(|x| x.manifest.id == m.id) { Some(x) => x.manifest = m, None => c.mods.push(Installed { manifest: m, enabled: false, archive: PathBuf::new(), glow: Default::default() }) }
+            Ok(())
+        })?;
+        Ok((to, had, false))
+    })();
+    let (to, had, live) = say(made)?;
+    if live { mod_install(app, s, None, Some(to), Some("keep".into()))?; }
+    Ok(had)
 }

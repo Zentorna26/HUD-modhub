@@ -584,7 +584,9 @@ fn watch(app: AppHandle) {
             let _ = s.edit(|c| { c.projects.iter_mut().filter(|p| on.contains(&p.id)).for_each(|p| p.auto = true); c.switches = true; Ok(()) });
             if !on.is_empty() { let _ = app.emit("projects", ()); }
         }
-        let list = s.config.lock().unwrap().projects.clone();
+        let mut list = s.config.lock().unwrap().projects.clone();
+        // Якщо вставити треба кілька скінів, увімкнений останнім має лягти поверх.
+        list.sort_by_key(|p| p.top);
         for p in list.iter().filter(|p| p.auto) {
             if let Err(e) = tick(&app, &s, p, since.entry(p.id.clone()).or_insert(start), running) {
                 let text = format!("{e:#}");
@@ -671,7 +673,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, section::redux_section, section::build_save, section::build_forget, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, section::redux_section, section::build_save, section::build_clashes, mods::project_mod, mods::project_cover, mods::project_covers, section::build_forget, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

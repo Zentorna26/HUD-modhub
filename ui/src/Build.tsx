@@ -1,6 +1,6 @@
 import { save } from '@tauri-apps/plugin-dialog';
-import { useState } from 'react';
-import { api, mb, type Build, type Config, type Mod, type PackInfo, type Project } from './api';
+import { useEffect, useState } from 'react';
+import { api, mb, type Build, type Clash, type Config, type Mod, type PackInfo, type Project } from './api';
 import { KINDS, kindOfMod } from './kinds';
 import { fullName } from './parts';
 import { Head, Icon, Modal, Switch, Tick, wholeCard, type Back } from './ui';
@@ -43,7 +43,9 @@ export type Builds = ReturnType<typeof useBuilds>;
 type Piece = { part: string; name: string; from: string; kind: string; on: boolean; mod?: Mod; project?: Project; /** Є в каталозі, але не на цьому комп'ютері. */ lost?: 'catalog' | 'gone' };
 const GUNS = 'Зброя';
 function pieces(b: Build, mods: Mod[], catalog: Mod[], projects: Project[]): Piece[] {
-  return b.parts.map((part): Piece => {
+  // Проєкти в грі завжди лежать поверх модів, тому й у списку вони нижче.
+  const parts = [...b.parts.filter((p) => !p.startsWith('project:')), ...b.parts.filter((p) => p.startsWith('project:'))];
+  return parts.map((part): Piece => {
     const id = part.slice(part.indexOf(':') + 1);
     if (part.startsWith('project:')) { const p = projects.find((x) => x.id === id); return p ? { part, name: p.name, from: `Мій проєкт · ${fullName(p.weapon)}`, kind: GUNS, on: p.auto, project: p } : { part, name: 'Видалений проєкт', from: '', kind: GUNS, on: false, lost: 'gone' }; }
     const m = mods.find((x) => x.id === id), c = m ?? catalog.find((x) => x.id === id);
@@ -76,15 +78,20 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
   const turn = async (list: Piece[], v: boolean) => {
     const ids = list.filter((p) => p.mod).map((p) => p.mod!.id), bad: string[] = [];
     if (ids.length) bad.push(...(await api.setMods(ids, v ? 'top' : 'off')).failed);
-    for (const p of list) if (p.project && p.project.auto !== v) await api.switch(p.project.id, v).catch((e) => bad.push(`${p.name}: ${e}`));
+    for (const p of list) if (p.project && (v || p.project.auto)) await api.switch(p.project.id, v).catch((e) => bad.push(`${p.name}: ${e}`));
     if (bad.length) throw `Не вдалося: ${bad.slice(0, 3).join('; ')}${bad.length > 3 ? ` та ще ${bad.length - 3}` : ''}`;
   };
   const fetch = () => work('fetch', async () => { const r = await api.put(lost.map((p) => ({ id: p.mod!.id })), false); if (r.failed.length) throw r.failed.join('; '); return `Завантажено частин: ${r.done}`; });
   const lock = running || !!busy;
   const kinds = [GUNS, ...KINDS.map((k) => k.name)];
   const have = new Set(l.map((p) => p.kind)), none = kinds.filter((k) => !have.has(k));
-  const same = (p: Piece) => l.some((x) => x !== p && x.kind === p.kind && (p.kind !== GUNS || (x.mod?.weapon ?? x.project?.weapon) === (p.mod?.weapon ?? p.project?.weapon)));
-  const move = (p: Piece) => { const i = b.parts.indexOf(p.part), peers = l.filter((x) => x.kind === p.kind), j = b.parts.indexOf(peers[peers.indexOf(p) + 1]?.part); if (j < 0) return; const v = [...b.parts]; [v[i], v[j]] = [v[j], v[i]]; void work(p.part, async () => { const r = await store(v); const q = pieces(r, mods, catalog, config.projects).filter((x) => x.on && x.mod); if (p.on && q.length) await turn(q, true); }); };
+  const [clash, setClash] = useState<Clash[]>([]);
+  const print = b.parts.join() + l.map((p) => `${p.mod?.version ?? ''}${p.lost ?? ''}`).join();
+  useEffect(() => { let live = true; api.clashes(b.id).then((c) => live && setClash(c)).catch(() => {}); return () => { live = false; }; }, [b.id, print]);
+  /** З ким частина ділить файли. Поверх лежить та, що нижче у списку. */
+  const meets = (p: Piece) => clash.flatMap((c) => { const o = c.a === p.part ? c.b : c.b === p.part ? c.a : '', x = l.find((y) => y.part === o); return x ? [{ x, files: c.files, under: l.indexOf(x) > l.indexOf(p) }] : []; });
+  const both = clash.filter((c) => [c.a, c.b].every((i) => l.find((p) => p.part === i)?.on)).length;
+  const move = (p: Piece) => { const i = b.parts.indexOf(p.part), peers = l.filter((x) => x.kind === p.kind && !x.project === !p.project), j = b.parts.indexOf(peers[peers.indexOf(p) + 1]?.part); if (j < 0) return; const v = [...b.parts]; [v[i], v[j]] = [v[j], v[i]]; void work(p.part, async () => { const r = await store(v); const q = pieces(r, mods, catalog, config.projects).filter((x) => x.on && !x.project === !p.project); if (p.on && q.length) await turn(q, true); }); };
   return (
     <main className="flex flex-col gap-gutter-lg">
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={back} title={b.name} text={l.length ? `У грі ${on} із ${l.length} частин. Чого тут немає, те гра бере зі своїх файлів.` : 'Складіть свій редукс із різних редуксів, ган-паків і власних скінів.'} />
@@ -95,6 +102,7 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
           {!!on && <button className="btn-2" disabled={lock} onClick={() => void work('all', async () => { await turn(live.filter((p) => p.on), false); return 'Редукс вимкнено'; })}>Вимкнути все</button>}
           {on < live.length && <button className="btn-1" disabled={lock} onClick={() => void work('all', async () => { await turn(live, true); return 'Редукс стоїть у грі'; })}><Icon n="download" />{busy === 'all' ? 'Ставимо…' : 'Поставити в гру'}</button>}
         </div></section>
+      {!!both && <p className="card !border-warning/50 p-gutter-md">{both === 1 ? 'Дві ввімкнені частини міняють ті самі файли.' : `Деякі ввімкнені частини міняють ті самі файли, таких пар: ${both}.`} Поверх лежить та, що нижче у списку. Порядок міняє стрілка, а власні проєкти завжди лежать поверх модів.</p>}
       {running && !!l.length && <p className="text-warning">Гра або OpenIV запущені. Щоб змінювати редукс у грі, закрийте їх.</p>}
       {!!lost.length && <section className="card !border-warning/50 flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md"><p>Цих частин немає на комп'ютері, але вони є в каталозі: {lost.map((p) => p.name).join(', ')}.</p><button className="btn-1 !text-label-sm" disabled={!!busy} onClick={() => void fetch()}><Icon n="download" />{busy === 'fetch' ? 'Завантажуємо…' : 'Завантажити'}</button></section>}
       {kinds.filter((k) => have.has(k)).map((k) => { const g = l.filter((p) => p.kind === k); return (
@@ -104,12 +112,17 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
             <li key={p.part} className="flex flex-wrap items-center justify-between gap-gutter-md py-gutter-md">
               <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" disabled={!!p.lost} onClick={() => open(p.project ? p.project.id : 'mod:' + p.mod!.id)}>
                 {p.mod?.cover ? <img src={p.mod.cover} alt="" className="w-20 h-12 object-cover rounded-sm border border-outline-variant/60 shrink-0" /> : <span className="w-20 h-12 flex items-center justify-center rounded-sm border border-outline-variant/60 bg-surface-container-lowest text-outline shrink-0"><Icon n={p.kind === GUNS ? 'box' : 'layers'} /></span>}
-                <span className="min-w-0"><span className="block font-headline text-title-md break-words">{p.name}</span><span className="mono break-words">{p.from}</span>{p.on && g.slice(i + 1).some((x) => x.on) && same(p) && <span className="block text-body-sm text-on-surface-variant">Частини нижче лежать поверх цієї</span>}</span></button>
+                <span className="min-w-0"><span className="block font-headline text-title-md break-words">{p.name}</span><span className="mono break-words">{p.from}</span></span></button>
               <span className="flex items-center gap-gutter-sm">
-                {p.lost ? <span className="text-body-sm text-warning">{p.lost === 'catalog' ? 'Не завантажено' : 'Немає на диску'}</span> : <Switch on={p.on} disabled={lock} label={`${p.name} у грі`} set={(v) => void work(p.part, () => turn(v && p.mod ? l.filter((x) => x === p || (x.on && x.mod)) : [p], v))}><span className={`w-20 text-body-sm ${p.on ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.part ? 'Змінюємо…' : p.on ? 'Увімкнено' : 'Вимкнено'}</span></Switch>}
-                {g.length > 1 && <button className="btn-2 !px-2" disabled={i === g.length - 1 || !!busy || (running && p.on)} title="Нижче: покласти поверх наступної" aria-label={`${p.name}: покласти поверх наступної`} onClick={() => move(p)}><Icon n="down" /></button>}
+                {p.lost ? <span className="text-body-sm text-warning">{p.lost === 'catalog' ? 'Не завантажено' : 'Немає на диску'}</span> : <Switch on={p.on} disabled={lock} label={`${p.name} у грі`} set={(v) => void work(p.part, () => turn(v ? l.filter((x) => x === p || (x.on && !x.project === !p.project)) : [p], v))}><span className={`w-20 text-body-sm ${p.on ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.part ? 'Змінюємо…' : p.on ? 'Увімкнено' : 'Вимкнено'}</span></Switch>}
+                {g.length > 1 && <button className="btn-2 !px-2" disabled={!g[i + 1] || !g[i + 1].project !== !p.project || !!busy || (running && p.on)} title="Нижче: покласти поверх наступної" aria-label={`${p.name}: покласти поверх наступної`} onClick={() => move(p)}><Icon n="down" /></button>}
                 <button className="btn-2 !px-2" disabled={!!busy || (running && p.on)} title="Прибрати з цього редуксу" aria-label={`Прибрати ${p.name} з редуксу`} onClick={() => void work(p.part, async () => { if (p.on) await turn([p], false); await store(b.parts.filter((x) => x !== p.part)); return `${p.name}: прибрано з редуксу, файли залишилися в HUD+`; })}><Icon n="delete" /></button>
               </span>
+              {meets(p).map(({ x, files, under }) => { const win = under ? x : p; return (
+                <details key={x.part} className={`w-full rounded-md border px-gutter-md py-gutter-sm text-body-sm ${p.on && x.on ? 'border-warning/50' : 'border-outline-variant/50 text-on-surface-variant'}`}>
+                  <summary className="cursor-pointer break-words">Спільні файли з «{x.name}»: {files.length}. {p.on && x.on ? <>Поверх лежить <b>{win === p ? 'ця частина' : `«${x.name}»`}</b>.</> : 'Поки ввімкнено не обидві, вони не заважають одна одній.'}</summary>
+                  <p className="pt-gutter-xs font-mono text-mono-sm break-all select-text">{files.slice(0, 40).join(', ')}{files.length > 40 ? ` та ще ${files.length - 40}` : ''}</p>
+                </details>); })}
             </li>))}</ul>
         </section>); })}
       {!l.length && <section className="card flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Icon n="layers" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть частини вашого редуксу</h2><p className="text-on-surface-variant max-w-lg text-balance">Відкрийте будь-який редукс або ган-пак і натисніть «В мій редукс» біля зброї чи розділу. Моди з каталогу та свої скіни додаються кнопкою нижче.</p><div className="flex flex-wrap justify-center gap-gutter-sm"><button className="btn-2" onClick={reduxes}><Icon n="layers" />До редуксів</button><button className="btn-1" onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button></div></section>}
