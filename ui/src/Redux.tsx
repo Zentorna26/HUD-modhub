@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex } from './api';
+import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex, type Needs } from './api';
 import { ManyButton, Picked, type useInstall } from './Mods';
 import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
 import type { Builds } from './Build';
@@ -217,7 +217,7 @@ export function ReduxScreen({ back: leave, col, r, red, inst, running, say, chan
 
   return (
     <main className="flex flex-col gap-gutter-lg">
-      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={leave} title={r.name} text={`${PLACE[r.place]}. ${r.file}, ${mb(r.size)}${r.target ? `. Місце в грі: ${r.target}` : ''}`} /><div className="flex flex-wrap gap-gutter-sm">{canPut && !twins && (x?.weapons.length ?? 0) > 1 && <button className="btn-2" disabled={busy || running || !!inst.busy || !!red.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => setEvery(true)}><Icon n="layers" />{`Поставити всі скіни (${x!.weapons.length})`}</button>}<Actions r={r} red={red} running={running} /></div></section>
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={leave} title={r.name} text={`${PLACE[r.place]}. ${r.file}, ${mb(r.size)}${r.target ? `. Місце в грі: ${r.target}` : ''}`} /><div className="flex flex-wrap gap-gutter-sm">{canPut && !twins && (x?.weapons.length ?? 0) > 1 && <button className="btn-2" disabled={busy || !!inst.busy || !!red.busy} title={running ? 'Застосується, щойно закриєте гру' : undefined} onClick={() => setEvery(true)}><Icon n="layers" />{`Поставити всі скіни (${x!.weapons.length})`}</button>}<Actions r={r} red={red} running={running} /></div></section>
       {r.problem && <p className="card !border-warning/50 p-gutter-md">{PROBLEM[r.problem]}</p>}
       {err ? <p role="alert" className="card !border-error/50 p-gutter-lg text-error break-words">{err}</p> : !x ? <p className="py-section text-center text-on-surface-variant">Розбираємо на файли…</p> : (
         <>
@@ -270,13 +270,19 @@ export function ReduxScreen({ back: leave, col, r, red, inst, running, say, chan
 function SectionBar({ r, kind, files, one, whole, col, inst, running, say }: { r: Redux; kind: Kind; files: Item[]; one: boolean; whole: () => void; col: Builds; inst: ReturnType<typeof useInstall>; running: boolean; say: Say }) {
   const [busy, setBusy] = useState(false);
   const name = one ? `${kind.name}: ${fileName(files[0].path)}` : kind.name;
+  const [need, setNeed] = useState<Needs | null>(null);
+  const [full, setFull] = useState(true);
+  const list = useMemo(() => files.map((f): [string, string] => [f.archive, f.path]), [files]);
+  const sign = list.map((f) => f.join('|')).join();
+  useEffect(() => { let live = true; setNeed(null); if (r.target) api.needs(r.id, list).then((n) => live && setNeed(n)).catch(() => live && setNeed({ add: [], absent: [] })); return () => { live = false; }; /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [r.id, r.target, sign]);
+  const more = full ? need?.add ?? [] : [];
   const take = async () => {
-    const x = await api.section(r.id, name, files.map((f) => [f.archive, f.path]));
+    const x = await api.section(r.id, name, [...list, ...more.map((m): [string, string] => [m.archive, m.entry])]);
     const left = [x.same && `таких самих, як у грі: ${x.same}`, x.absent && `немає у вашій грі: ${x.absent}`, x.skipped && `не можна перенести: ${x.skipped}`].filter(Boolean).join(', ');
     return { path: x.path, note: `Узято файлів: ${x.files}${left ? ` (${left})` : ''}` };
   };
   const run = async (go: (t: { path: string; note: string }) => Promise<void>) => { setBusy(true); try { await go(await take()); } catch (e) { say(String(e), true); } setBusy(false); };
-  const lock = busy || !!inst.busy || !r.target;
+  const lock = busy || !!inst.busy || !r.target || !need;
   return (
     <div className="flex flex-col gap-gutter-sm pb-gutter-md border-b border-outline-variant/40">
       <div className="flex flex-wrap items-center gap-gutter-sm">
@@ -284,8 +290,13 @@ function SectionBar({ r, kind, files, one, whole, col, inst, running, say }: { r
         <span className="flex-1" />
         <button className="btn-2" disabled={lock} onClick={() => col.collect(async () => { const t = await take(); const m = await api.put([{ path: t.path }], false); if (m.failed.length) throw new Error(m.failed.join('; ')); return { parts: m.ids.map((i) => 'mod:' + i), note: t.note }; })}><Icon n="layers" />В мій редукс</button>
         {r.place === 'library' && <><button className="btn-2" disabled={lock} title="Зберегти вимкненим, без змін у грі" onClick={() => void run((t) => inst.many([{ path: t.path }], false))}><Icon n="library" />В «Мої моди»</button>
-          <button className="btn-1 !text-label-sm" disabled={lock || running} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void run((t) => inst.run({ path: t.path }))}><Icon n="download" />{busy ? 'Виймаємо…' : one ? 'Поставити лише цей файл' : 'Поставити лише цей розділ'}</button></>}
+          <button className="btn-1 !text-label-sm" disabled={lock} title={running ? 'Застосується, щойно закриєте гру' : undefined} onClick={() => void run((t) => inst.run({ path: t.path }))}><Icon n="download" />{busy ? 'Виймаємо…' : r.target && !need ? 'Перевіряємо файли…' : more.length ? 'Поставити повністю' : one ? 'Поставити лише цей файл' : 'Поставити лише цей розділ'}</button></>}
       </div>
+      {!!need?.add.length && <div className="flex flex-col gap-gutter-xs rounded-md border border-primary/50 bg-primary-container/40 p-gutter-md">
+        <label className="flex items-start gap-gutter-sm cursor-pointer"><Tick on={full} set={setFull} label="Додати пов'язані файли" /><span><span className="block font-label text-label-lg">{one ? 'Цьому файлу' : 'Цьому розділу'} потрібні ще файли: {need.add.length}</span><span className="text-body-sm text-on-surface-variant">{full ? 'Вони є в цьому редуксі, тому HUD+ поставить їх разом.' : 'Без них частина може виглядати зламаною або не змінитися.'}</span></span></label>
+        <details className="text-body-sm"><summary className="cursor-pointer">Які саме</summary><ul className="pt-gutter-xs flex flex-col gap-gutter-xs max-h-48 overflow-auto">{need.add.slice(0, 200).map((m) => <li key={m.archive + m.entry}><span className="font-mono text-mono-sm break-all select-text">{fileName(m.entry)}</span><span className="text-on-surface-variant">: {m.why}</span></li>)}</ul></details>
+      </div>}
+      {!!need?.absent.length && <div className="rounded-md border border-warning/50 p-gutter-md text-body-sm"><p className="text-warning">У редуксі є файли, яких немає у вашій грі: {need.absent.length}. Додати нові файли в гру HUD+ не може, тому розділ може виглядати не так, як задумав автор.</p><details><summary className="cursor-pointer">Які саме</summary><p className="pt-gutter-xs font-mono text-mono-sm break-all select-text">{need.absent.slice(0, 60).join(', ')}{need.absent.length > 60 ? ` та ще ${need.absent.length - 60}` : ''}</p></details></div>}
       <p className="text-body-sm text-on-surface-variant">{r.target ? 'Решта редуксу в гру не потрапить. Якщо він зроблений для старішої версії гри, розділ може працювати неправильно: тоді вимкніть його в «Моїх модах».' : <span className="text-warning">Поверніться до списку редуксів і оберіть, який файл гри він замінює. Без цього незрозуміло, куди ставити розділ.</span>}</p>
     </div>
   );

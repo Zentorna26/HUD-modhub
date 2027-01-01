@@ -313,7 +313,7 @@ fn named(c: &Config, m: &Installed) -> Todo {
 #[derive(Deserialize)]
 pub struct Src { id: Option<String>, path: Option<PathBuf> }
 #[derive(Serialize, Default)]
-pub struct Many { done: usize, /** «назва: причина» */ failed: Vec<String>, /** Моди, які тепер є в бібліотеці. */ ids: Vec<String> }
+pub struct Many { done: usize, /** «назва: причина» */ pub failed: Vec<String>, /** Моди, які тепер є в бібліотеці. */ ids: Vec<String>, /** Гра запущена: стільки дій чекає на вихід із неї. */ queued: usize }
 /// Переписує кожен зачеплений архів один раз. Повертає архіви, які змінити не вдалося: вони лишилися, як були.
 fn apply(app: &AppHandle, next: &Config, todo: &Todo, label: &str) -> Vec<(PathBuf, String)> {
     todo.iter().filter_map(|(a, f)| rebuild(app, next, a, f, label).err().map(|e| (a.clone(), format!("{e:#}")))).collect()
@@ -392,25 +392,37 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
 /// Вмикає, вимикає або видаляє кілька модів за раз.
 #[tauri::command(async)]
 pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String) -> Res<Many> {
-    say((|| {
-        let _g = s.op.lock().unwrap();
+    if game_running() {
+        let have = s.config.lock().unwrap().mods.clone();
+        let jobs: Vec<crate::queue::Job> = ids.iter().filter_map(|i| have.iter().find(|m| m.manifest.id == *i)).map(|m| crate::queue::Job { kind: "mod".into(), id: m.manifest.id.clone(), action: action.clone(), name: m.manifest.name.clone() }).collect();
+        // Вимкнені моди гри не торкаються, їх можна видалити одразу.
+        if !(action == "remove" && have.iter().all(|m| !m.enabled || !ids.contains(&m.manifest.id))) {
+            let n = jobs.len();
+            say(crate::queue::add(&app, &s, jobs))?;
+            return Ok(Many { done: n, queued: n, ..Default::default() });
+        }
+    }
+    say(set_many(&app, &s, &ids, &action))
+}
+pub fn set_many(app: &AppHandle, s: &App, ids: &[String], action: &str) -> Result<Many> {
+    let _g = s.op.lock().unwrap();
         let cfg = s.config.lock().unwrap().clone();
         let mine: BTreeSet<String> = cfg.mods.iter().map(|m| m.manifest.id.clone()).filter(|i| ids.contains(i)).collect();
         // top: увімкнути й покласти поверх решти в тому порядку, в якому їх передали.
         let on = action == "on" || action == "top";
-        ensure!(["on", "top", "off", "remove"].contains(&action.as_str()), "невідома дія");
+        ensure!(["on", "top", "off", "remove"].contains(&action), "невідома дія");
         let (mut next, mut out, mut todo, mut guns) = (cfg.clone(), Many::default(), Todo::new(), None);
-        if on || cfg.mods.iter().any(|m| m.enabled && mine.contains(&m.manifest.id)) { ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть"); crate::load_keys(&app); }
-        let home = root(&app)?;
+        if on || cfg.mods.iter().any(|m| m.enabled && mine.contains(&m.manifest.id)) { ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть"); crate::load_keys(app); }
+        let home = root(app)?;
         if action == "top" { next.mods.sort_by_key(|m| ids.iter().position(|i| *i == m.manifest.id).map_or(0, |p| p + 1)); }
         for i in 0..next.mods.len() {
             let m = next.mods[i].clone();
             if !mine.contains(&m.manifest.id) || m.enabled == on && action != "top" { continue }
             let one = || -> Result<(PathBuf, Todo)> {
-                if !on { return Ok((m.archive.clone(), spread(&app, &cfg, &m).unwrap_or_else(|_| named(&cfg, &m)).into_iter().filter(|(a, _)| m.manifest.places.is_empty() || Rpf::open(a).is_ok()).collect())) }
-                if !m.manifest.places.is_empty() { return Ok((PathBuf::new(), able(spread(&app, &cfg, &m)?)?.0)) }
+                if !on { return Ok((m.archive.clone(), spread(app, &cfg, &m).unwrap_or_else(|_| named(&cfg, &m)).into_iter().filter(|(a, _)| m.manifest.places.is_empty() || Rpf::open(a).is_ok()).collect())) }
+                if !m.manifest.places.is_empty() { return Ok((PathBuf::new(), able(spread(app, &cfg, &m)?)?.0)) }
                 let a = locate(&cfg, &m.manifest, &pack::contents(&home.join(&m.manifest.id))?, &mut guns)?;
-                let t = spread(&app, &cfg, &Installed { archive: a.clone(), ..m.clone() })?;
+                let t = spread(app, &cfg, &Installed { archive: a.clone(), ..m.clone() })?;
                 Ok((a, t))
             };
             let mut one = one;
@@ -419,8 +431,8 @@ pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String)
                 Err(e) => out.failed.push(format!("{}: {e:#}", m.manifest.name)),
             }
         }
-        let bad = apply(&app, &next, &todo, if on { "увімкнено пак" } else { "вимкнено пак" });
-        for (n, e) in retreat(&app, &cfg, &mut next, &bad, |m| mine.contains(&m.manifest.id), |m| cfg.mods.iter().any(|x| x.manifest.id == m.manifest.id && x.enabled)) { out.failed.push(format!("{n}: {e}")) }
+        let bad = apply(app, &next, &todo, if on { "увімкнено пак" } else { "вимкнено пак" });
+        for (n, e) in retreat(app, &cfg, &mut next, &bad, |m| mine.contains(&m.manifest.id), |m| cfg.mods.iter().any(|x| x.manifest.id == m.manifest.id && x.enabled)) { out.failed.push(format!("{n}: {e}")) }
         if action == "remove" {
             let gone: Vec<String> = next.mods.iter().filter(|m| mine.contains(&m.manifest.id) && !m.enabled).map(|m| m.manifest.id.clone()).collect();
             next.mods.retain(|m| !gone.contains(&m.manifest.id));
@@ -429,7 +441,6 @@ pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String)
         } else { s.edit(|c| { c.mods = next.mods; Ok(()) })? }
         out.done = mine.len().saturating_sub(out.failed.len());
         Ok(out)
-    })())
 }
 /// Збирає вибрані моди в один файл .hudpack.
 #[tauri::command(async)]
@@ -468,10 +479,12 @@ pub fn mods_pack(app: AppHandle, s: State<App>, ids: Vec<String>, projects: Opti
 }
 #[tauri::command(async)]
 pub fn mod_toggle(app: AppHandle, s: State<App>, id: String, on: bool) -> Res<()> {
+    if game_running() { return mods_set(app, s, vec![id], if on { "on" } else { "off" }.into()).map(|_| ()) }
     say(change(&app, &s, &id, |m, i| m[i].enabled = on))
 }
 #[tauri::command(async)]
 pub fn mod_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
+    if game_running() { return mods_set(app, s, vec![id], "remove".into()).map(|_| ()) }
     say(change(&app, &s, &id, |m, i| { m.remove(i); }).and_then(|_| { let _ = fs::remove_dir_all(root(&app)?.join(&id)); Ok(()) }))
 }
 

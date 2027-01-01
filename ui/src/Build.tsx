@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api, mb, type Build, type Clash, type Config, type Mod, type PackInfo, type Project } from './api';
 import { KINDS, kindOfMod } from './kinds';
 import { fullName } from './parts';
-import { Head, Icon, Modal, Switch, Tick, wholeCard, type Back } from './ui';
+import { Head, Icon, Modal, Rename, Switch, Tick, wholeCard, type Back } from './ui';
 
 type Say = (m: string, bad?: boolean) => void;
 /** Повертає частини, які треба покласти в редукс, і пояснення, якщо щось не взяли. */
@@ -40,17 +40,17 @@ export function useBuilds(builds: Build[], reload: () => void, say: Say) {
 }
 export type Builds = ReturnType<typeof useBuilds>;
 
-type Piece = { part: string; name: string; from: string; kind: string; on: boolean; mod?: Mod; project?: Project; /** Є в каталозі, але не на цьому комп'ютері. */ lost?: 'catalog' | 'gone' };
+type Piece = { part: string; name: string; from: string; kind: string; on: boolean; /** Чекає на вихід із гри. */ wait?: boolean; mod?: Mod; project?: Project; /** Є в каталозі, але не на цьому комп'ютері. */ lost?: 'catalog' | 'gone' };
 const GUNS = 'Зброя';
 function pieces(b: Build, mods: Mod[], catalog: Mod[], projects: Project[]): Piece[] {
   // Проєкти в грі завжди лежать поверх модів, тому й у списку вони нижче.
   const parts = [...b.parts.filter((p) => !p.startsWith('project:')), ...b.parts.filter((p) => p.startsWith('project:'))];
   return parts.map((part): Piece => {
     const id = part.slice(part.indexOf(':') + 1);
-    if (part.startsWith('project:')) { const p = projects.find((x) => x.id === id); return p ? { part, name: p.name, from: `Мій проєкт · ${fullName(p.weapon)}`, kind: GUNS, on: p.auto, project: p } : { part, name: 'Видалений проєкт', from: '', kind: GUNS, on: false, lost: 'gone' }; }
+    if (part.startsWith('project:')) { const p = projects.find((x) => x.id === id); return p ? { part, name: p.name, from: `Мій проєкт · ${fullName(p.weapon)}`, kind: GUNS, on: p.auto, wait: p.wait, project: p } : { part, name: 'Видалений проєкт', from: '', kind: GUNS, on: false, lost: 'gone' }; }
     const m = mods.find((x) => x.id === id), c = m ?? catalog.find((x) => x.id === id);
     if (!c) return { part, name: id, from: 'Мод видалено з HUD+', kind: GUNS, on: false, lost: 'gone' };
-    return { part, name: c.name, from: [c.pack, c.weapon ? fullName(c.weapon) : ''].filter(Boolean).join(' · ') || c.author, kind: kindOfMod(c.places)?.name ?? GUNS, on: !!m?.enabled, mod: c, lost: m ? undefined : 'catalog' };
+    return { part, name: c.name, from: [c.pack, c.weapon ? fullName(c.weapon) : ''].filter(Boolean).join(' · ') || c.author, kind: kindOfMod(c.places)?.name ?? GUNS, on: !!m?.enabled, wait: !!m?.wait, mod: c, lost: m ? undefined : 'catalog' };
   });
 }
 
@@ -69,7 +69,7 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
   const [add, setAdd] = useState(false);
   const [pack, setPack] = useState(false);
   const [drop, setDrop] = useState(false);
-  const [name, setName] = useState<string | null>(null);
+  const [naming, setNaming] = useState(false);
   const l = pieces(b, mods, catalog, config.projects);
   const live = l.filter((p) => !p.lost), on = live.filter((p) => p.on).length, lost = l.filter((p) => p.lost === 'catalog');
   const work = async (what: string, go: () => Promise<string | void>) => { setBusy(what); try { const m = await go(); if (m) say(m); } catch (e) { say(String(e), true); } setBusy(''); changed(); };
@@ -82,7 +82,8 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
     if (bad.length) throw `Не вдалося: ${bad.slice(0, 3).join('; ')}${bad.length > 3 ? ` та ще ${bad.length - 3}` : ''}`;
   };
   const fetch = () => work('fetch', async () => { const r = await api.put(lost.map((p) => ({ id: p.mod!.id })), false); if (r.failed.length) throw r.failed.join('; '); return `Завантажено частин: ${r.done}`; });
-  const lock = running || !!busy;
+  const lock = !!busy;
+  const later = (now: string, after: string) => (running ? `${after}, щойно закриєте гру` : now);
   const kinds = [GUNS, ...KINDS.map((k) => k.name)];
   const have = new Set(l.map((p) => p.kind)), none = kinds.filter((k) => !have.has(k));
   const [clash, setClash] = useState<Clash[]>([]);
@@ -96,14 +97,14 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
     <main className="flex flex-col gap-gutter-lg">
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={back} title={b.name} text={l.length ? `У грі ${on} із ${l.length} частин. Чого тут немає, те гра бере зі своїх файлів.` : 'Складіть свій редукс із різних редуксів, ган-паків і власних скінів.'} />
         <div className="flex flex-wrap gap-gutter-sm">
-          <button className="btn-2" onClick={() => setName(b.name)}>Перейменувати</button>
+          <button className="btn-2" onClick={() => setNaming(true)}>Перейменувати</button>
           <button className="btn-2" disabled={!live.length || !!busy} onClick={() => setPack(true)}><Icon n="box" />Зібрати файл</button>
           <button className={l.length ? 'btn-2' : 'btn-1'} disabled={!!busy} onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button>
-          {!!on && <button className="btn-2" disabled={lock} onClick={() => void work('all', async () => { await turn(live.filter((p) => p.on), false); return 'Редукс вимкнено'; })}>Вимкнути все</button>}
-          {on < live.length && <button className="btn-1" disabled={lock} onClick={() => void work('all', async () => { await turn(live, true); return 'Редукс стоїть у грі'; })}><Icon n="download" />{busy === 'all' ? 'Ставимо…' : 'Поставити в гру'}</button>}
+          {!!on && <button className="btn-2" disabled={lock} onClick={() => void work('all', async () => { await turn(live.filter((p) => p.on), false); return later('Редукс вимкнено', 'Редукс вимкнеться'); })}>Вимкнути все</button>}
+          {on < live.length && <button className="btn-1" disabled={lock} onClick={() => void work('all', async () => { await turn(live, true); return later('Редукс стоїть у грі', 'Редукс стане в гру'); })}><Icon n="download" />{busy === 'all' ? 'Ставимо…' : 'Поставити в гру'}</button>}
         </div></section>
       {!!both && <p className="card !border-warning/50 p-gutter-md">{both === 1 ? 'Дві ввімкнені частини міняють ті самі файли.' : `Деякі ввімкнені частини міняють ті самі файли, таких пар: ${both}.`} Поверх лежить та, що нижче у списку. Порядок міняє стрілка, а власні проєкти завжди лежать поверх модів.</p>}
-      {running && !!l.length && <p className="text-warning">Гра або OpenIV запущені. Щоб змінювати редукс у грі, закрийте їх.</p>}
+      {running && !!l.length && <p className="text-warning">Гра або OpenIV запущені. Зміни стануть у чергу й застосуються, щойно їх закриєте.</p>}
       {!!lost.length && <section className="card !border-warning/50 flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md"><p>Цих частин немає на комп'ютері, але вони є в каталозі: {lost.map((p) => p.name).join(', ')}.</p><button className="btn-1 !text-label-sm" disabled={!!busy} onClick={() => void fetch()}><Icon n="download" />{busy === 'fetch' ? 'Завантажуємо…' : 'Завантажити'}</button></section>}
       {kinds.filter((k) => have.has(k)).map((k) => { const g = l.filter((p) => p.kind === k); return (
         <section key={k} className="card flex flex-col px-gutter-lg">
@@ -114,9 +115,9 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
                 {p.mod?.cover ? <img src={p.mod.cover} alt="" className="w-20 h-12 object-cover rounded-sm border border-outline-variant/60 shrink-0" /> : <span className="w-20 h-12 flex items-center justify-center rounded-sm border border-outline-variant/60 bg-surface-container-lowest text-outline shrink-0"><Icon n={p.kind === GUNS ? 'box' : 'layers'} /></span>}
                 <span className="min-w-0"><span className="block font-headline text-title-md break-words">{p.name}</span><span className="mono break-words">{p.from}</span></span></button>
               <span className="flex items-center gap-gutter-sm">
-                {p.lost ? <span className="text-body-sm text-warning">{p.lost === 'catalog' ? 'Не завантажено' : 'Немає на диску'}</span> : <Switch on={p.on} disabled={lock} label={`${p.name} у грі`} set={(v) => void work(p.part, () => turn(v ? l.filter((x) => x === p || (x.on && !x.project === !p.project)) : [p], v))}><span className={`w-20 text-body-sm ${p.on ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.part ? 'Змінюємо…' : p.on ? 'Увімкнено' : 'Вимкнено'}</span></Switch>}
-                {g.length > 1 && <button className="btn-2 !px-2" disabled={!g[i + 1] || !g[i + 1].project !== !p.project || !!busy || (running && p.on)} title="Нижче: покласти поверх наступної" aria-label={`${p.name}: покласти поверх наступної`} onClick={() => move(p)}><Icon n="down" /></button>}
-                <button className="btn-2 !px-2" disabled={!!busy || (running && p.on)} title="Прибрати з цього редуксу" aria-label={`Прибрати ${p.name} з редуксу`} onClick={() => void work(p.part, async () => { if (p.on) await turn([p], false); await store(b.parts.filter((x) => x !== p.part)); return `${p.name}: прибрано з редуксу, файли залишилися в HUD+`; })}><Icon n="delete" /></button>
+                {p.lost ? <span className="text-body-sm text-warning">{p.lost === 'catalog' ? 'Не завантажено' : 'Немає на диску'}</span> : <Switch on={p.on} disabled={lock} label={`${p.name} у грі`} set={(v) => void work(p.part, () => turn(v ? l.filter((x) => x === p || (x.on && !x.project === !p.project)) : [p], v))}><span className={`w-20 text-body-sm ${p.on ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.part ? 'Змінюємо…' : p.wait ? 'Після гри' : p.on ? 'Увімкнено' : 'Вимкнено'}</span></Switch>}
+                {g.length > 1 && <button className="btn-2 !px-2" disabled={!g[i + 1] || !g[i + 1].project !== !p.project || !!busy} title="Нижче: покласти поверх наступної" aria-label={`${p.name}: покласти поверх наступної`} onClick={() => move(p)}><Icon n="down" /></button>}
+                <button className="btn-2 !px-2" disabled={!!busy} title="Прибрати з цього редуксу" aria-label={`Прибрати ${p.name} з редуксу`} onClick={() => void work(p.part, async () => { if (p.on) await turn([p], false); await store(b.parts.filter((x) => x !== p.part)); return `${p.name}: прибрано з редуксу, файли залишилися в HUD+`; })}><Icon n="delete" /></button>
               </span>
               {meets(p).map(({ x, files, under }) => { const win = under ? x : p; return (
                 <details key={x.part} className={`w-full rounded-md border px-gutter-md py-gutter-sm text-body-sm ${p.on && x.on ? 'border-warning/50' : 'border-outline-variant/50 text-on-surface-variant'}`}>
@@ -130,8 +131,8 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
       <div><button className="btn-2 hover:!border-error hover:!text-error" disabled={!!busy} onClick={() => setDrop(true)}><Icon n="delete" />Видалити цей редукс</button></div>
       {add && <AddParts b={b} mods={mods} catalog={catalog} projects={config.projects} say={say} reduxes={reduxes} onClose={() => setAdd(false)} done={() => { setAdd(false); changed(); }} />}
       {pack && <PackBuild b={b} list={live} author={config.author ?? ''} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); }} />}
-      {name !== null && <Modal title="Перейменувати редукс" onClose={() => setName(null)}><form className="flex flex-col gap-gutter-md" onSubmit={(e) => { e.preventDefault(); const n = name.trim(); if (n) { setName(null); void work('name', async () => { await api.saveBuild({ ...b, name: n }); }); } }}><label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва<input autoFocus className="field" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></label><div className="flex justify-end gap-gutter-sm"><button type="button" className="btn-2" onClick={() => setName(null)}>Скасувати</button><button className="btn-1" disabled={!name.trim()}>Зберегти</button></div></form></Modal>}
-      {drop && <Modal title={`Видалити ${b.name}?`} onClose={() => setDrop(false)}><p>{on ? 'HUD+ прибере його частини з гри й видалить цей список.' : 'HUD+ видалить лише цей список.'} Самі моди залишаться в «Моїх модах», а скіни в проєктах.</p>{running && !!on && <p className="text-warning">Спершу закрийте гру та OpenIV.</p>}<div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(false)}>Скасувати</button><button className="btn-1" disabled={running && !!on} onClick={() => { setDrop(false); void work('drop', async () => { if (on) await turn(live.filter((p) => p.on), false); await api.forgetBuild(b.id); gone(); return 'Редукс видалено'; }); }}>Видалити</button></div></Modal>}
+      {naming && <Rename title="Перейменувати редукс" name={b.name} onClose={() => setNaming(false)} done={(n) => { setNaming(false); void work('name', async () => { await api.saveBuild({ ...b, name: n }); }); }} />}
+      {drop && <Modal title={`Видалити ${b.name}?`} onClose={() => setDrop(false)}><p>{on ? 'HUD+ прибере його частини з гри й видалить цей список.' : 'HUD+ видалить лише цей список.'} Самі моди залишаться в «Моїх модах», а скіни в проєктах.</p>{running && !!on && <p className="text-warning">Гра запущена, тому частини зникнуть із неї, щойно її закриєте.</p>}<div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(false)}>Скасувати</button><button className="btn-1" onClick={() => { setDrop(false); void work('drop', async () => { if (on) await turn(live.filter((p) => p.on), false); await api.forgetBuild(b.id); gone(); return 'Редукс видалено'; }); }}>Видалити</button></div></Modal>}
     </main>
   );
 }

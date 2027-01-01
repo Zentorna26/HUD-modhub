@@ -106,3 +106,9 @@ export function WindowButtons({ max }: { max: boolean }) {
     </div>
   );
 }
+
+/** Вікно з однією назвою. */
+export function Rename({ title, name, note, onClose, done }: { title: string; name: string; note?: string; onClose: () => void; done: (name: string) => void }) {
+  const [v, setV] = useState(name);
+  return <Modal title={title} onClose={onClose}><form className="flex flex-col gap-gutter-md" onSubmit={(e) => { e.preventDefault(); if (v.trim()) done(v.trim()); }}><label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва<input autoFocus className="field" maxLength={60} value={v} onChange={(e) => setV(e.target.value)} /></label>{note && <p className="text-body-sm text-on-surface-variant">{note}</p>}<div className="flex justify-end gap-gutter-sm"><button type="button" className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!v.trim()}>Зберегти</button></div></form></Modal>;
+}

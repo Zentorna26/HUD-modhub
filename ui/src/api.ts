@@ -2,16 +2,19 @@ import { invoke } from '@tauri-apps/api/core';
 
 export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paused';
 export type Status = { phase: Phase; text: string; lines: string[] };
-export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean };
+export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean; /** Стан зміниться після виходу з гри. */ wait?: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
-export type Config = { game: string | null; projects: Project[]; builds: Build[]; author: string | null };
+export type Config = { game: string | null; projects: Project[]; builds: Build[]; queue: Job[]; author: string | null };
 /** Власний редукс: частини «mod:id» та «project:id» по порядку, нижча лежить поверх. */
 export type Build = { id: string; name: string; parts: string[] };
+/** Дія, яка чекає на вихід із гри. */
+export type Job = { kind: 'mod' | 'project'; id: string; action: 'on' | 'top' | 'off' | 'remove'; name: string };
+export type Needs = { add: { archive: string; entry: string; why: string }[]; absent: string[] };
 export type Clash = { a: string; b: string; files: string[] };
 export type Section = { path: string; files: number; same: number; absent: number; skipped: number };
-export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; pack?: string; /** Розділ редуксу: куди лягає кожен файл. */ places?: Record<string, string>; files: Record<string, string> };
+export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; /** Дія чекає на вихід із гри, enabled уже показує майбутній стан. */ wait?: Job['action']; pack?: string; /** Розділ редуксу: куди лягає кожен файл. */ places?: Record<string, string>; files: Record<string, string> };
 export type PackInfo = { name: string; author: string; version: string; description: string };
-export type Many = { done: number; failed: string[]; ids: string[] };
+export type Many = { done: number; failed: string[]; ids: string[]; queued: number };
 export type Draft = { name: string; author: string; version: string; category: string; description: string; textures: string[]; cover: string | null };
 export type Weapon = { name: string; archive: string; main: boolean; skin: boolean };
 export type Keys = '' | 'search' | 'ready' | 'offline' | 'missing';
@@ -36,7 +39,7 @@ export const api = {
   scan: (path: string) => invoke<{ weapons: Weapon[]; locked: number }>('scan_weapons', { path }),
   create: (name: string, w: Weapon) => invoke<Project>('create_project', { name, weapon: w.name, archive: w.archive }),
   downloads: (id: string, on: boolean) => invoke<void>('project_downloads', { id, on }),
-  switch: (id: string, on: boolean) => invoke<{ left: string[]; stuck: boolean }>('project_switch', { id, on }),
+  switch: (id: string, on: boolean) => invoke<{ left: string[]; stuck: boolean; queued: boolean }>('project_switch', { id, on }),
   forget: (id: string) => invoke<void>('forget_project', { id }),
   view: (id: string) => invoke<View>('project_view', { id }),
   standard: (id: string) => invoke<Standard>('project_standard', { id }),
@@ -76,6 +79,9 @@ export const api = {
   projectMod: (id: string) => invoke<boolean>('project_mod', { id }),
   setCover: (id: string, cover: string) => invoke<void>('project_cover', { id, cover }),
   covers: () => invoke<Record<string, string>>('project_covers'),
+  needs: (id: string, files: [string, string][]) => invoke<Needs>('redux_needs', { id, files }),
+  clearQueue: () => invoke<void>('queue_clear', { kind: null, id: null }),
+  rename: (id: string, name: string) => invoke<void>('project_rename', { id, name }),
   forgetBuild: (id: string) => invoke<void>('build_forget', { id }),
   toggleMod: (id: string, on: boolean) => invoke<void>('mod_toggle', { id, on }),
   removeMod: (id: string) => invoke<void>('mod_remove', { id }),

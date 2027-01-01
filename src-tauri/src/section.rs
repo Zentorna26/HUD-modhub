@@ -65,6 +65,81 @@ pub fn redux_section(app: AppHandle, s: State<App>, id: String, title: String, f
     })())
 }
 
+#[derive(Serialize)]
+pub struct Need { archive: String, entry: String, /** Чому він потрібен. */ why: String }
+#[derive(Serialize, Default)]
+pub struct Needs { add: Vec<Need>, /** Є в редуксі, але у грі такого файлу немає, тому замінити нічого. */ absent: Vec<String> }
+
+/// Основа назви без закінчень, якими гра позначає частини одного файлу.
+fn root_name(l: &str) -> (&str, &str) {
+    let (n, x) = l.rsplit_once('.').unwrap_or((l, ""));
+    (if x.starts_with('y') { n.strip_suffix("+hi").or_else(|| n.strip_suffix("_hi")).unwrap_or(n) } else { n }, x)
+}
+/// Шматок карти: minimap_sea_2_1 → minimap_sea.
+fn tile(n: &str) -> Option<&str> {
+    let (a, c) = n.rsplit_once('_')?;
+    let (a, r) = a.rsplit_once('_')?;
+    (a.starts_with("minimap") && [r, c].iter().all(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_digit())).then_some(a)
+}
+/// Чому файл `b` потрібен разом із `a`. Обидва з однієї папки одного архіву.
+fn pair(a: &str, b: &str) -> Option<&'static str> {
+    let ((n, x), (m, y)) = (root_name(a), root_name(b));
+    let kin = |x: &str| ["gfx", "ytd", "ydr", "ydd", "yft"].contains(&x);
+    if n == m && kin(x) && kin(y) { return Some(if x == "gfx" || y == "gfx" { "вигляд і картинки одного елемента" } else { "частини одного файлу" }) }
+    (x == y && tile(n).is_some() && tile(n) == tile(m)).then_some("сусідній шматок тієї самої карти")
+}
+/// Які ще файли редуксу потрібні вибраним, щоб вони працювали повністю. Лише ті, що відрізняються від гри.
+#[tauri::command(async)]
+pub fn redux_needs(app: AppHandle, s: State<App>, id: String, files: Vec<(String, String)>) -> Res<Needs> {
+    say((|| {
+        crate::load_keys(&app);
+        let _g = s.op.lock().unwrap();
+        let c = s.config.lock().unwrap().clone();
+        let d = redux::get(&c, &id)?;
+        let (from, game) = (redux::place(&app, &s, &id)?, redux::spot(&c, &d)?);
+        let top = open(&from)?;
+        let names: Vec<String> = std::iter::once(String::new()).chain(top.inner().map(|e| e.path.clone())).collect();
+        let mut all: BTreeMap<String, Rpf> = BTreeMap::new();
+        for a in names { if let Ok(r) = Rpf::open(&redux::inner(&from, &a)) { all.insert(a, r); } }
+        let mut games: BTreeMap<String, Option<(Rpf, PathBuf)>> = BTreeMap::new();
+        let leaf = |e: &str| e.rsplit('/').next().unwrap_or(e).to_lowercase();
+        let dir = |e: &str| e.rsplit_once('/').map_or(String::new(), |x| x.0.to_lowercase());
+        // None: у грі такого файлу немає. Some(true): вміст інший.
+        let mut differs = |a: &str, e: &str| -> Option<bool> {
+            let g = games.entry(a.to_string()).or_insert_with(|| { let p = redux::unmasked(&redux::inner(&game, a)); Rpf::open(&p).ok().map(|r| (r, p)) }).as_ref()?;
+            let y = g.0.find(e).ok()?.path.clone();
+            let (r, b) = (all.get(a)?, Bases::new(&g.0, &g.1));
+            Some(r.find(e).and_then(|x| r.read(x)).ok() != b.original(&g.0, &y).ok())
+        };
+        let mut seen: BTreeSet<(String, String)> = files.iter().map(|(a, e)| (a.clone(), e.to_lowercase())).collect();
+        let (mut todo, mut out, mut lost) = (files, Needs::default(), BTreeSet::new());
+        for (a, e) in &todo { if differs(a, e).is_none() { lost.insert(leaf(e)); } }
+        while let Some((a, e)) = todo.pop() {
+            let Some(r) = all.get(&a) else { continue };
+            let (l, d) = (leaf(&e), dir(&e));
+            let mut want: Vec<(String, String, String)> = r.entries().iter().filter(|x| !matches!(x.kind, Kind::Dir { .. }) && dir(&x.path) == d).filter_map(|x| Some((a.clone(), x.path.clone(), pair(&l, &leaf(&x.path))?.to_string()))).collect();
+            let links = if l.ends_with(".gfx") { r.find(&e).and_then(|x| r.read(x)).map(|b| hudplus::gfx::links(&b)).unwrap_or_default() } else { BTreeSet::new() };
+            for (b, o) in &all {
+                // Гра тримає кілька копій архівів інтерфейсу: основну й виправлену.
+                let copy = *b != a && !b.is_empty() && leaf(b) == leaf(&a) && leaf(b).starts_with("scaleform_");
+                if links.is_empty() && !copy { continue }
+                for x in o.entries().iter().filter(|x| !matches!(x.kind, Kind::Dir { .. })) {
+                    let n = leaf(&x.path);
+                    if links.contains(&n) && n != l { want.push((b.clone(), x.path.clone(), format!("на нього посилається {l}"))) } else if copy && n == l { want.push((b.clone(), x.path.clone(), "друга копія того самого файлу".into())) }
+                }
+            }
+            for (b, x, why) in want {
+                if !seen.insert((b.clone(), x.to_lowercase())) || !pack::visual(&b, &x) { continue }
+                match differs(&b, &x) { Some(true) => { todo.push((b.clone(), x.clone())); out.add.push(Need { archive: b, entry: x, why }) } Some(false) => {} None => { lost.insert(leaf(&x)); } }
+                ensure!(out.add.len() < 2000, "забагато пов'язаних файлів");
+            }
+        }
+        out.add.sort_by(|a, b| (&a.archive, &a.entry).cmp(&(&b.archive, &b.entry)));
+        out.absent = lost.into_iter().collect();
+        Ok(out)
+    })())
+}
+
 /// Власний редукс: список частин. Частина — «mod:id» або «project:id», самі файли лежать у моді чи проєкті.
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Build { pub id: String, pub name: String, pub parts: Vec<String> }
@@ -135,6 +210,11 @@ pub fn build_forget(s: State<App>, id: String) -> Res<()> { say(s.edit(|c| { c.b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn companions() {
+        for (a, b) in [("minimap.gfx", "minimap.ytd"), ("minimap_sea_0_0.ytd", "minimap_sea_2_1.ytd"), ("skydome.ydr", "skydome.ytd"), ("polbuffalo.yft", "polbuffalo+hi.ytd"), ("polbuffalo_hi.yft", "polbuffalo.yft")] { assert!(pair(a, b).is_some() && pair(b, a).is_some(), "{a} {b}") }
+        for (a, b) in [("minimap_sea_0_0.ytd", "minimap_0_0.ytd"), ("hud.gfx", "hud_cash.gfx"), ("w_clear.xml", "w_rain.xml"), ("minimap.gfx", "minimap_sea_0_0.ytd"), ("loadingscreen1.ytd", "loadingscreen2.ytd")] { assert!(pair(a, b).is_none(), "{a} {b}") }
+    }
     #[test]
     fn meeting_points() {
         let f = |v: &[&str]| Hits::skin(&v.iter().map(PathBuf::from).collect::<Vec<_>>());

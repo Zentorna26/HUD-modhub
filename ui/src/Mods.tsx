@@ -14,7 +14,7 @@ const what = (m: Mod) => kindOfMod(m.places)?.name ?? (m.weapon ? fullName(m.wea
 type Src = { id?: string; path?: string };
 
 /** Встановлення з каталогу або файлу. Повертає елемент із вибором, коли моди конфліктують. */
-export function useInstall(say: Say, changed: () => void) {
+export function useInstall(say: Say, changed: () => void, running: boolean) {
   const [busy, setBusy] = useState<string | null>(null);
   const [pct, setPct] = useState(0);
   const [step, setStep] = useState<[number, number] | null>(null);
@@ -24,11 +24,19 @@ export function useInstall(say: Say, changed: () => void) {
   const run = useCallback(async (src: Src, order?: 'top' | 'bottom') => {
     setClash(null); setPct(0); setBusy(src.id ?? src.path ?? '');
     try {
+      if (running) {
+        // Під час гри мод лише лягає в бібліотеку й стає в чергу.
+        const r = await api.put([src], false);
+        if (r.failed.length) throw r.failed.join('; ');
+        await api.setMods(r.ids, 'top');
+        say('Мод стане в гру, щойно її закриєте'); changed(); setBusy(null);
+        return;
+      }
       const r = await api.install(src, order);
       if (r.conflicts.length) setClash({ src, name: r.name, with: r.conflicts }); else { say(`${r.name}: встановлено, оригінал збережено${r.missing.length ? `. Без файлів, яких немає в грі: ${r.missing.join(', ')}` : ''}`); changed(); }
     } catch (e) { say(String(e), true); }
     setBusy(null);
-  }, [say, changed]);
+  }, [say, changed, running]);
   const dialog = clash && (
     <Modal title="Моди змінюють ті самі текстури" onClose={() => setClash(null)}>
       <p><b>{clash.name}</b> перетинається з: {clash.with.join(', ')}. Чию версію показувати в грі?</p>
@@ -38,15 +46,17 @@ export function useInstall(say: Say, changed: () => void) {
   );
   const quick = async (id: string, go: () => Promise<string>) => { setPct(0); setBusy(id); try { say(await go()); changed(); } catch (e) { say(String(e), true); } setBusy(null); };
   const add = (m: Mod) => quick(m.id, async () => `${await api.addMod({ id: m.id })}: додано в «Мої моди»`);
-  const enable = (m: Mod) => quick(m.id, async () => { await api.toggleMod(m.id, true); return `${m.name}: увімкнено, оригінал збережено`; });
+  const enable = (m: Mod) => quick(m.id, async () => { await api.toggleMod(m.id, true); return running ? `${m.name}: увімкнеться, щойно закриєте гру` : `${m.name}: увімкнено, оригінал збережено`; });
   const addFile = (path: string) => quick(path, async () => `${await api.addMod({ path })}: додано в «Мої моди»`);
   /** Кілька скінів одразу. Невдалі не заважають решті. */
   const many = async (src: Src[], on: boolean) => {
     setBusy('many'); setStep([0, src.length]);
     try {
-      const r = await api.put(src, on);
+      const r = await api.put(src, on && !running);
+      const wait = on && running;
+      if (wait && r.ids.length) await api.setMods(r.ids, 'top');
       const bad = r.failed.length ? `. Не вдалося: ${r.failed.slice(0, 3).join('; ')}${r.failed.length > 3 ? ` та ще ${r.failed.length - 3}` : ''}` : '';
-      say(`${on ? 'Встановлено скінів' : 'Додано в «Мої моди»'}: ${r.done}${bad}`, !!bad);
+      say(`${wait ? 'Стануть у гру, щойно її закриєте' : on ? 'Встановлено скінів' : 'Додано в «Мої моди»'}: ${r.done}${bad}`, !!bad);
       changed();
     } catch (e) { say(String(e), true); }
     setBusy(null); setStep(null);
@@ -63,15 +73,16 @@ const state = (m: Mod) => (!m.installed ? 'new' : newer(m.version, m.installed) 
 function InstallButton({ m, inst, running }: { m: Mod; inst: Inst; running: boolean }) {
   const s = state(m);
   if (inst.busy === m.id) return <button className="btn-1 !text-label-sm !px-gutter-md" disabled>{inst.pct && inst.pct < 100 ? `${inst.pct}%` : 'Зачекайте…'}</button>;
-  if (s === 'off') return <button className="btn-1 !text-label-sm !px-gutter-md" disabled={running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void inst.enable(m)}><Icon n="check" />Увімкнути</button>;
+  if (m.wait) return <span className="inline-flex items-center px-gutter-md py-gutter-sm rounded-md border border-warning/50 text-warning font-label text-label-sm">{m.wait === 'remove' ? 'Видалиться' : m.enabled ? 'Увімкнеться' : 'Вимкнеться'} після гри</span>;
+  if (s === 'off') return <button className="btn-1 !text-label-sm !px-gutter-md" disabled={!!inst.busy} title={running ? 'Застосується, щойно закриєте гру' : undefined} onClick={() => void inst.enable(m)}><Icon n="check" />Увімкнути</button>;
   if (s === 'on') return <span className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-md bg-primary-container border border-primary/50 text-on-primary-container font-label text-label-sm"><Icon n="check" className="text-primary" />Встановлено</span>;
-  return <span className="inline-flex gap-gutter-xs">{s === 'new' && <button className="btn-2 !px-gutter-sm" disabled={!!inst.busy} aria-label={`Додати ${m.name} в «Мої моди»`} title="Додати в «Мої моди» без встановлення" onClick={() => void inst.add(m)}><Icon n="library" />Додати</button>}<button className="btn-1 !text-label-sm !px-gutter-md" disabled={running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void inst.run({ id: m.id })}><Icon n="download" />{s === 'update' ? 'Оновити' : 'Встановити'}</button></span>;
+  return <span className="inline-flex gap-gutter-xs">{s === 'new' && <button className="btn-2 !px-gutter-sm" disabled={!!inst.busy} aria-label={`Додати ${m.name} в «Мої моди»`} title="Додати в «Мої моди» без встановлення" onClick={() => void inst.add(m)}><Icon n="library" />Додати</button>}<button className="btn-1 !text-label-sm !px-gutter-md" disabled={(running && s === 'update') || !!inst.busy} title={running ? (s === 'update' ? 'Оновити можна після виходу з гри' : 'Застосується, щойно закриєте гру') : undefined} onClick={() => void inst.run({ id: m.id })}><Icon n="download" />{s === 'update' ? 'Оновити' : 'Встановити'}</button></span>;
 }
 
 /** Кнопка з поступом для встановлення кількох скінів. */
 export function ManyButton({ inst, n, running, text, go, main = true }: { inst: Inst; n: number; running: boolean; text: string; go: () => void; main?: boolean }) {
   const on = inst.busy === 'many';
-  return <button className={main ? 'btn-1 !text-label-sm' : 'btn-2'} disabled={!n || running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={go}><Icon n="download" />{on && main && inst.step ? `Ставимо ${inst.step[0]} із ${inst.step[1]}` : text}</button>;
+  return <button className={main ? 'btn-1 !text-label-sm' : 'btn-2'} disabled={!n || !!inst.busy} title={running ? 'Застосується, щойно закриєте гру' : undefined} onClick={go}><Icon n="download" />{on && main && inst.step ? `Ставимо ${inst.step[0]} із ${inst.step[1]}` : text}</button>;
 }
 /** Панель унизу, поки щось вибрано. */
 export const Picked = ({ n, clear, children }: { n: number; clear: () => void; children: ReactNode }) => !n ? null : (
@@ -96,14 +107,14 @@ export function PackPage({ name, info, items, inst, running, open: go, back }: {
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={back} title={name} text={info?.description || 'Виберіть окремі скіни або встановіть усі одразу.'} />
         {todo.length ? <ManyButton inst={inst} n={todo.length} running={running} text={todo.length === items.length ? `Встановити всі (${items.length})` : `Встановити решту (${todo.length})`} go={() => void put(todo, true)} /> : <span className="inline-flex items-center gap-gutter-xs text-primary font-label text-label-lg"><Icon n="check" />Увесь пак встановлено</span>}</section>
       <p className="mono">Автор: {info?.author ?? items[0]?.author} · скінів: {items.length} · {mb(size)}{info ? ` · v${info.version}` : ''}</p>
-      {running && <p className="text-warning">Гра або OpenIV запущені. Щоб ставити скіни, закрийте їх.</p>}
+      {running && <p className="text-warning">Гра або OpenIV запущені. Скіни стануть у чергу й з'являться, щойно їх закриєте.</p>}
       {bySection(items, (m) => m.weapon).map(([s, l]) => { const free = l.filter((m) => state(m) !== 'on').map((m) => m.id); const all = !!free.length && free.every((i) => pick.has(i)); return (
         <section key={s} className="flex flex-col gap-gutter-md">
           <header className="flex items-center gap-gutter-sm"><Tick on={all} disabled={!free.length} label={`Вибрати всі: ${s}`} set={(v) => flip(free, v)} /><h2 className="font-headline text-headline-md">{s}</h2><span className="mono">{l.length}</span></header>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md">{l.map((m) => { const on = state(m) === 'on'; return (
             <article key={m.id} className={`card relative flex flex-col overflow-hidden ${pick.has(m.id) || on ? '!border-primary/60 glow' : 'hover:border-primary/50'}`}>
               <button className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-full h-32" /><span className="flex flex-col gap-gutter-xs p-gutter-md pb-0"><span className="font-headline text-title-md break-words">{m.name}</span><span className="mono">{what(m)} · {mb(m.size)}</span></span></button>
-              <footer className="flex items-center justify-between gap-gutter-sm p-gutter-md">{on ? <span className="inline-flex items-center gap-gutter-xs text-primary font-label text-label-sm"><Icon n="check" />Встановлено</span> : <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm"><Tick on={pick.has(m.id)} set={(v) => flip([m.id], v)} label={`Вибрати ${m.name}`} />Вибрати</label>}</footer>
+              <footer className="flex items-center justify-between gap-gutter-sm p-gutter-md">{m.wait ? <span className="text-warning font-label text-label-sm">{on ? 'Увімкнеться' : 'Зміниться'} після гри</span> : on ? <span className="inline-flex items-center gap-gutter-xs text-primary font-label text-label-sm"><Icon n="check" />Встановлено</span> : <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm"><Tick on={pick.has(m.id)} set={(v) => flip([m.id], v)} label={`Вибрати ${m.name}`} />Вибрати</label>}</footer>
             </article>); })}</div>
         </section>); })}
       <Picked n={pick.size} clear={() => setPick(new Set())}><button className="btn-2" disabled={!!inst.busy} onClick={() => void put(items.filter((m) => pick.has(m.id)), false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={pick.size} running={running} text={`Встановити вибрані (${pick.size})`} go={() => void put(items.filter((m) => pick.has(m.id)), true)} /></Picked>
@@ -120,7 +131,7 @@ export function Catalog({ items, packs, error, loading, inst, running, open: go,
   const chip = (k: string, t: string, n: number) => <button key={k} aria-pressed={cat === k} onClick={() => setCat(k)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${cat === k ? 'bg-primary-container border-primary/60 text-on-primary-container' : 'bg-surface-container-high/80 border-outline-variant text-on-surface-variant hover:border-primary/50'}`}>{t} ({n})</button>;
   return (
     <main className="flex flex-col gap-gutter-lg">
-      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="MODS" note="SHA-256 VERIFIED" title="Каталог модифікацій" text="Встановлення в один клік. Оригінальні файли гри HUD+ збереже сам." /><button className="btn-2" disabled={running || !!inst.busy} onClick={() => void inst.pick()}><Icon n="folder" />Встановити з файлу</button></section>
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="MODS" note="SHA-256 VERIFIED" title="Каталог модифікацій" text="Встановлення в один клік. Оригінальні файли гри HUD+ збереже сам." /><button className="btn-2" disabled={!!inst.busy} onClick={() => void inst.pick()}><Icon n="folder" />Встановити з файлу</button></section>
       <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md">
         <div role="group" aria-label="Категорії" className="flex flex-wrap gap-gutter-sm">{chip('', 'Усі', items.length)}{CATEGORIES.filter(([k]) => items.some((m) => m.category === k)).map(([k, t]) => chip(k, t, items.filter((m) => m.category === k).length))}</div>
         <div className="relative w-full md:w-80"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук модів" className="field !pl-10" placeholder="Назва, автор або зброя" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -162,8 +173,8 @@ export function ModPage({ back, m, inst, running, say, changed }: { back: Back; 
         <div className="lg:col-span-4 flex flex-col gap-gutter-lg">
           <article className="card relative flex flex-col gap-gutter-md p-gutter-lg !border-primary/50 glow"><Ticks />
             <h2 className="font-headline text-headline-md">{state(m) === 'new' ? 'Встановити в один клік' : state(m) === 'update' ? `Є версія ${m.version}` : 'Мод у вашій бібліотеці'}</h2>
-            <p className="text-on-surface-variant">{running ? 'Щоб змінювати моди, закрийте гру та OpenIV.' : state(m) === 'new' ? '«Додати» лише збереже мод у «Моїх модах». Увімкнути його можна пізніше.' : 'Повернути оригінальні файли можна будь-коли.'}</p>
-            <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && m.enabled && <button className="btn-2" disabled={running || !!inst.busy} onClick={() => api.toggleMod(m.id, false).then(changed).catch((e) => say(String(e), true))}>Вимкнути</button>}</div>
+            <p className="text-on-surface-variant">{running ? 'Гра запущена: зміни застосуються, щойно її закриєте.' : state(m) === 'new' ? '«Додати» лише збереже мод у «Моїх модах». Увімкнути його можна пізніше.' : 'Повернути оригінальні файли можна будь-коли.'}</p>
+            <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && !!m.wait && m.wait !== 'remove' && <button className="btn-2" onClick={() => api.toggleMod(m.id, !m.enabled).then(changed).catch((e) => say(String(e), true))}>Передумати</button>}{m.installed && m.enabled && !m.wait && <button className="btn-2" disabled={!!inst.busy} onClick={() => api.toggleMod(m.id, false).then(changed).catch((e) => say(String(e), true))}>Вимкнути</button>}</div>
           </article>
           <article className="card flex flex-col gap-gutter-md p-gutter-lg"><h2 className="font-headline text-headline-md">Про мод</h2>{m.description && <p className="whitespace-pre-line break-words">{m.description}</p>}
             <dl className="grid grid-cols-[92px_minmax(0,1fr)] gap-y-gutter-sm"><dt className="text-outline">Версія</dt><dd>{m.version}</dd><dt className="text-outline">{m.places ? 'Розділ' : 'Зброя'}</dt><dd>{what(m)}</dd><dt className="text-outline">Гра</dt><dd>GTA V Legacy</dd><dt className="text-outline">Файли</dt><dd className="font-mono text-mono-sm break-all pt-1">{tex.map((t) => <span key={t} className="block">{t}</span>)}</dd><dt className="text-outline">Правила</dt><dd className="text-warning">Кожен сервер має свої. Перевірте, чи дозволено цей мод.</dd></dl></article>
@@ -182,22 +193,23 @@ export function MyMods({ author, projects, mods, latest, inst, running, say, cha
   const [making, setMaking] = useState(false);
   const groups = packsOf(mods);
   const act = async (f: () => Promise<unknown>, ok: string) => { setBusy(true); try { await f(); say(ok); } catch (e) { say(String(e), true); } setBusy(false); changed(); };
-  const lock = running || busy || !!inst.busy;
-  const bulk = async (l: Mod[], what: 'on' | 'off' | 'remove', ok: string) => { setBusy(true); try { const r = await api.setMods(l.map((m) => m.id), what); say(r.failed.length ? `Не вдалося: ${r.failed.slice(0, 3).join('; ')}` : ok, !!r.failed.length); } catch (e) { say(String(e), true); } setBusy(false); changed(); };
+  const lock = busy || !!inst.busy;
+  const later = (now: string) => (running ? 'Застосується, щойно закриєте гру' : now);
+  const bulk = async (l: Mod[], what: 'on' | 'off' | 'remove', ok: string) => { setBusy(true); try { const r = await api.setMods(l.map((m) => m.id), what); say(r.failed.length ? `Не вдалося: ${r.failed.slice(0, 3).join('; ')}` : later(ok), !!r.failed.length); } catch (e) { say(String(e), true); } setBusy(false); changed(); };
   const row = (m: Mod) => { const up = latest.find((x) => x.id === m.id && newer(x.version, m.version)); return (
     <div key={m.id} className="flex flex-wrap items-center justify-between gap-gutter-md py-gutter-md">
       <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-24 h-14 rounded-sm border border-outline-variant/60 shrink-0" /><span className="min-w-0"><span className="block font-headline text-title-md break-words">{m.name}</span><span className="mono">{m.pack || m.places ? what(m) : `v${m.version} · ${category(m.category)} · ${m.author}`}</span></span></button>
       <div className="flex items-center gap-gutter-md">
-        {up && <button className="btn-1 !text-label-sm !px-gutter-md" disabled={lock} onClick={() => void inst.run({ id: m.id })}>Оновити до {up.version}</button>}
-        <label className="flex items-center gap-gutter-sm cursor-pointer w-28"><input type="checkbox" className="check" disabled={lock} checked={m.enabled} onChange={(e) => { const on = e.target.checked; void act(() => api.toggleMod(m.id, on), `${m.name}: ${on ? 'увімкнено' : 'вимкнено'}`); }} /><span className={m.enabled ? 'text-success' : 'text-outline'}>{m.enabled ? 'Увімкнено' : 'Вимкнено'}</span></label>
+        {up && <button className="btn-1 !text-label-sm !px-gutter-md" disabled={lock || running} onClick={() => void inst.run({ id: m.id })}>Оновити до {up.version}</button>}
+        <label className="flex items-center gap-gutter-sm cursor-pointer w-36"><input type="checkbox" className="check" disabled={lock || m.wait === 'remove'} checked={m.enabled} onChange={(e) => { const on = e.target.checked; void act(() => api.toggleMod(m.id, on), later(`${m.name}: ${on ? 'увімкнено' : 'вимкнено'}`)); }} /><span className={m.wait ? 'text-warning' : m.enabled ? 'text-success' : 'text-outline'}>{m.wait ? `${m.wait === 'remove' ? 'Видалиться' : m.enabled ? 'Увімкнеться' : 'Вимкнеться'} після гри` : m.enabled ? 'Увімкнено' : 'Вимкнено'}</span></label>
         <button className="btn-2 !px-2 hover:!border-error hover:!text-error" disabled={lock} aria-label={`Видалити ${m.name}`} onClick={() => setDrop(m)}><Icon n="delete" /></button>
       </div>
     </div>); };
   return (
     <main className="flex flex-col gap-gutter-lg">
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="LIBRARY" note={`УВІМКНЕНО: ${mods.filter((m) => m.enabled).length}`} title="Мої моди" text="Вимкнений мод залишається тут. Якщо два моди міняють ту саму зброю, видно встановлений останнім." />
-        <div className="flex flex-wrap gap-gutter-sm">{!!(mods.length + projects.length) && <button className="btn-2" disabled={busy || !!inst.busy} onClick={() => setMaking(true)}><Icon n="box" />Зібрати пак</button>}<button className="btn-2" disabled={lock} onClick={() => setAll(true)}><Icon n="history" />Повернути оригінальну гру</button><button className="btn-1" disabled={lock} onClick={() => void inst.pick()}><Icon n="folder" />Встановити з файлу</button></div></section>
-      {running && <p className="text-warning">Гра або OpenIV запущені. Щоб змінювати моди, закрийте їх.</p>}
+        <div className="flex flex-wrap gap-gutter-sm">{!!(mods.length + projects.length) && <button className="btn-2" disabled={busy || !!inst.busy} onClick={() => setMaking(true)}><Icon n="box" />Зібрати пак</button>}<button className="btn-2" disabled={lock || running} onClick={() => setAll(true)}><Icon n="history" />Повернути оригінальну гру</button><button className="btn-1" disabled={lock} onClick={() => void inst.pick()}><Icon n="folder" />Встановити з файлу</button></div></section>
+      {running && <p className="text-warning">Гра або OpenIV запущені. Зміни стануть у чергу й застосуються, щойно їх закриєте.</p>}
       {mods.length ? <>
         {[...groups].map(([n, l]) => { const on = l.filter((m) => m.enabled).length, hide = !shut.has(n); return (
           <section key={n} className={`card flex flex-col px-gutter-lg ${on ? '!border-primary/40' : ''}`}>
@@ -209,7 +221,7 @@ export function MyMods({ author, projects, mods, latest, inst, running, say, cha
           </section>); })}
         {mods.some((m) => !m.pack) && <section className="card flex flex-col divide-y divide-outline-variant/40 px-gutter-lg">{mods.filter((m) => !m.pack).map(row)}</section>}</>
         : <section className="card relative flex flex-col items-center gap-gutter-md py-section text-center"><Ticks /><Icon n="box" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть ваші моди</h2><p className="text-on-surface-variant">Додайте мод із каталогу або встановіть файл .hudmod.</p><button className="btn-1" onClick={catalog}>До каталогу</button></section>}
-      {drop && <Modal title={`Видалити ${drop.name}?`} onClose={() => setDrop(null)}><p>HUD+ поверне в грі попередні текстури й видалить файли мода.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => { const m = drop; setDrop(null); void act(() => api.removeMod(m.id), `${m.name}: видалено`); }}>Видалити мод</button></div></Modal>}
+      {drop && <Modal title={`Видалити ${drop.name}?`} onClose={() => setDrop(null)}><p>HUD+ поверне в грі попередні текстури й видалить файли мода.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => { const m = drop; setDrop(null); void act(() => api.removeMod(m.id), m.enabled ? later(`${m.name}: видалено`) : `${m.name}: видалено`); }}>Видалити мод</button></div></Modal>}
       {dropPack && <Modal title={`Видалити пак ${dropPack}?`} onClose={() => setDropPack(null)}><p>HUD+ поверне в грі попередні файли й видалить скінів: {groups.get(dropPack)?.length ?? 0}.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDropPack(null)}>Скасувати</button><button className="btn-1" onClick={() => { const n = dropPack; setDropPack(null); void bulk(groups.get(n) ?? [], 'remove', `${n}: видалено`); }}>Видалити пак</button></div></Modal>}
       {making && <Bundle mods={mods} projects={projects} author={author} onClose={() => setMaking(false)} done={(m) => { setMaking(false); say(m); }} />}
       {all && <Modal title="Повернути оригінальну гру?" onClose={() => setAll(false)}><p>Усі змінені архіви стануть такими, якими були до HUD+. Моди вимкнуться, а автовставка в проєктах зупиниться. Редукси повернуться в бібліотеку HUD+. Файли модів, проєктів і редуксів залишаться.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setAll(false)}>Скасувати</button><button className="btn-1" onClick={() => { setAll(false); void act(() => api.restoreGame(), 'Оригінальні файли гри повернуто'); }}>Повернути гру</button></div></Modal>}

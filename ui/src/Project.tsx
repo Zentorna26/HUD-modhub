@@ -5,7 +5,7 @@ import { api, fileName, mb, role, shortPath, modOf, type Mod, type Project, type
 import { GlowPanel, useGlow } from './Glow';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
-import { Head, Icon, Modal, Switch, Ticks, type Back } from './ui';
+import { Rename, Head, Icon, Modal, Switch, Ticks, type Back } from './ui';
 
 const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Вимкнено' };
 const TONE: Record<Status['phase'], string> = {
@@ -20,6 +20,7 @@ const order = (t: string) => (/decal|pal$/i.test(t) ? 4 : /_(n|nm|s|sm)$/i.test(
 export async function flip(p: Project, on: boolean) {
   const r = await api.switch(p.id, on);
   if (on) return '';
+  if (r.queued) return 'Скін вимкнеться, щойно закриєте гру';
   return r.stuck ? 'Вимкнено, але ці самі файли стояли в грі ще до HUD+, тому вигляд не зміниться' : r.left.length ? `Скін вимкнено. На цій зброї лишилося: ${r.left.join(', ')}` : 'Скін прибрано з гри';
 }
 
@@ -32,6 +33,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
   const [zoom, setZoom] = useState<{ name: string; image: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [naming, setNaming] = useState(false);
   // Картинка скіна для списку проєктів і обкладинка мода.
   const snap = useRef(0);
   const shot = (mine: boolean) => { clearTimeout(snap.current); if (mine) snap.current = window.setTimeout(() => { const c = shoot.current?.(); if (c) api.setCover(p.id, c).catch(() => {}); }, 500); };
@@ -99,7 +101,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
   return (
     <main className="flex flex-col gap-gutter-lg">
       <section className="grid lg:grid-cols-12 gap-gutter-lg items-stretch">
-        <div className="lg:col-span-5"><Head back={back} title={p.name} text="Перетягніть сюди свою текстуру, .ytd, .ydr або ZIP. Решту зробить HUD+." /></div>
+        <div className="lg:col-span-5"><Head back={back} title={p.name} text="Перетягніть сюди свою текстуру, .ytd, .ydr або ZIP. Решту зробить HUD+." /><button className="btn-2 mt-gutter-sm" onClick={() => setNaming(true)}>Перейменувати</button></div>
         <article aria-live="polite" className="card relative lg:col-span-7 flex flex-col justify-between gap-gutter-md p-gutter-lg">
           <Ticks />
           <header className="flex items-start justify-between gap-gutter-md">
@@ -115,7 +117,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
 
       <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md">
         <div className="flex flex-wrap gap-x-gutter-lg gap-y-gutter-sm">
-          <Switch on={p.auto} set={(v) => void turn(v)} disabled={turning} label="Скін у грі"><span><span className="block font-label text-label-lg">Скін у грі: {turning ? 'змінюємо…' : p.auto ? 'увімкнено' : 'вимкнено'}</span><span className="block text-body-sm text-on-surface-variant">{!p.auto ? 'Файли проєкту на місці, у гру не потрапляють' : own ? 'Нові файли вставляються самі' : 'З\'явиться, щойно додасте файл'}</span></span></Switch>
+          <Switch on={p.auto} set={(v) => void turn(v)} disabled={turning} label="Скін у грі"><span><span className="block font-label text-label-lg">Скін у грі: {turning ? 'змінюємо…' : p.wait ? (p.auto ? 'увімкнеться' : 'вимкнеться') : p.auto ? 'увімкнено' : 'вимкнено'}</span><span className="block text-body-sm text-on-surface-variant">{p.wait ? 'Щойно закриєте гру' : !p.auto ? 'Файли проєкту на місці, у гру не потрапляють' : own ? 'Нові файли вставляються самі' : 'З\'явиться, щойно додасте файл'}</span></span></Switch>
           <label className="flex items-center gap-gutter-sm cursor-pointer"><input type="checkbox" className="check" checked={p.downloads} onChange={(e) => api.downloads(p.id, e.target.checked).then(reload).catch(fail)} />Забирати із «Завантажень»</label>
         </div>
         <div className="flex flex-wrap gap-gutter-sm">
@@ -184,6 +186,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
           </div>
         </Modal>
       )}
+      {naming && <Rename title="Перейменувати проєкт" name={p.name} note="Папка проєкту на диску лишиться зі старою назвою." onClose={() => setNaming(false)} done={(n) => { setNaming(false); void api.rename(p.id, n).then(reload).catch(fail); }} />}
       {pack && view && <Pack p={p} view={view} author={author} cover={now === 'std' ? null : shoot.current?.() ?? null} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); reload(); }} />}
       {undo && (
         <Modal title="Повернути всі файли?" onClose={() => setUndo(false)}>
