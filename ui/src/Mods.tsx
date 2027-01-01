@@ -107,7 +107,6 @@ export function PackPage({ name, info, items, inst, running, open: go, back }: {
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={back} title={name} text={info?.description || 'Виберіть окремі скіни або встановіть усі одразу.'} />
         {todo.length ? <ManyButton inst={inst} n={todo.length} running={running} text={todo.length === items.length ? `Встановити всі (${items.length})` : `Встановити решту (${todo.length})`} go={() => void put(todo, true)} /> : <span className="inline-flex items-center gap-gutter-xs text-primary font-label text-label-lg"><Icon n="check" />Увесь пак встановлено</span>}</section>
       <p className="mono">Автор: {info?.author ?? items[0]?.author} · скінів: {items.length} · {mb(size)}{info ? ` · v${info.version}` : ''}</p>
-      {running && <p className="text-warning">Гра або OpenIV запущені. Скіни стануть у чергу й з'являться, щойно їх закриєте.</p>}
       {bySection(items, (m) => m.weapon).map(([s, l]) => { const free = l.filter((m) => state(m) !== 'on').map((m) => m.id); const all = !!free.length && free.every((i) => pick.has(i)); return (
         <section key={s} className="flex flex-col gap-gutter-md">
           <header className="flex items-center gap-gutter-sm"><Tick on={all} disabled={!free.length} label={`Вибрати всі: ${s}`} set={(v) => flip(free, v)} /><h2 className="font-headline text-headline-md">{s}</h2><span className="mono">{l.length}</span></header>
@@ -220,7 +219,6 @@ export function MyMods({ author, packs, reload, projects, mods, latest, inst, ru
     <main className="flex flex-col gap-gutter-lg">
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="LIBRARY" note={`УВІМКНЕНО: ${mods.filter((m) => m.enabled).length}`} title="Мої моди" text="Вимкнений мод залишається тут. Якщо два моди міняють ту саму зброю, видно встановлений останнім." />
         <div className="flex flex-wrap gap-gutter-sm">{!!(mods.length + projects.length) && <button className="btn-2" disabled={busy || !!inst.busy} onClick={() => setMaking(true)}><Icon n="box" />Зібрати пак</button>}<button className="btn-2" disabled={lock || running} onClick={() => setAll(true)}><Icon n="history" />Повернути оригінальну гру</button><button className="btn-1" disabled={lock} onClick={() => void inst.pick()}><Icon n="folder" />Встановити з файлу</button></div></section>
-      {running && <p className="text-warning">Гра або OpenIV запущені. Зміни стануть у чергу й застосуються, щойно їх закриєте.</p>}
       {mods.length ? <>
         {own.map(({ p, l }) => { const on = l.filter((m) => m.enabled).length, hide = shut.has('own:' + p.id); return (
           <section key={p.id} aria-label={`Мій пак ${p.info.name}`} className="card flex flex-col px-gutter-lg !border-primary/40">

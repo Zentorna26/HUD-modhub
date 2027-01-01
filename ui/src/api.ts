@@ -10,7 +10,7 @@ export type Build = { id: string; name: string; parts: string[] };
 /** Власний пак у «Моїх модах». */
 export type OwnPack = { id: string; info: PackInfo; mods: string[] };
 /** Дія, яка чекає на вихід із гри. */
-export type Job = { kind: 'mod' | 'project' | 'batch'; id: string; action: 'on' | 'top' | 'off' | 'remove'; name: string };
+export type Job = { kind: 'mod' | 'project' | 'batch' | 'redux'; id: string; action: 'on' | 'top' | 'off' | 'remove' | 'swap'; name: string };
 export type Needs = { add: { archive: string; entry: string; why: string }[]; absent: string[] };
 export type Clash = { a: string; b: string; files: string[] };
 export type Section = { path: string; files: number; same: number; absent: number; skipped: number };
@@ -28,8 +28,10 @@ export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indi
 export type Lamp = { key: string; author: number; now: number; files: string[] };
 export type Redux = { id: string; name: string; file: string; target: string; place: 'library' | 'game' | 'live'; size: number; changes: number; options: string[]; problem: '' | 'covered' | 'replaced' | 'outdated' | 'missing'; /** Записи, додані разом, мають однаковий ключ. */ batch: string; set: string; /** Скільки скінів і наборів файлів звідси ввімкнено. */ on: number };
 export type Variant = { archive: string; dir: string };
+export type Choice = { name: string; variants: Variant[]; now: number | null };
+export type Shelf = { id: string; name: string; guns: Choice[] };
 /** Крок «Поставити все одразу». */
-export type Step = { id: string; name: string; kind: 'file' | 'parts' | 'none'; target: string; options: string[]; on: boolean; note: string; force: boolean; guns: { name: string; variants: Variant[] }[]; places: number; lost: string[]; done: boolean };
+export type Step = { id: string; name: string; kind: 'file' | 'parts' | 'none'; target: string; options: string[]; on: boolean; note: string; force: boolean; guns: Choice[]; places: number; lost: string[]; done: boolean };
 export type Gun = { name: string; archive: number; dir: string; files: string[]; model: boolean };
 export type Index = { archives: string[]; files: [number, string, number][]; weapons: Gun[]; locked: { path: string; why: string }[] };
 export type Tex = { name: string; width: number; height: number; image: string };
@@ -64,10 +66,11 @@ export const api = {
   plan: (ids: string[]) => invoke<Step[]>('batch_plan', { ids }),
   installAll: (key: string, name: string, picks: { id: string; force: boolean; variants: Record<string, Variant> }[], titles: Record<string, string>) => invoke<{ files: number; mods: number; failed: string[]; queued: boolean }>('batch_install', { plan: { key, name, picks, titles } }),
   undoAll: (key: string) => invoke<boolean>('batch_undo', { key }),
+  variants: (key: string) => invoke<Shelf[]>('batch_variants', { key }),
+  swap: (key: string, name: string, picks: { id: string; force: boolean; variants: Record<string, Variant> }[], titles: Record<string, string>) => invoke<boolean>('batch_swap', { plan: { key, name, picks, titles } }),
   batches: () => invoke<string[]>('batches'),
   reduxTarget: (id: string, target: string) => invoke<void>('redux_target', { id, target }),
-  reduxInstall: (id: string, force: boolean) => invoke<string[]>('redux_install', { id, force }),
-  reduxUninstall: (id: string) => invoke<void>('redux_uninstall', { id }),
+  reduxSwitch: (id: string, on: boolean, force = false) => invoke<{ lack: string[]; queued: boolean }>('redux_switch', { id, on, force }),
   reduxRemove: (id: string) => invoke<void>('redux_remove', { id }),
   reduxIndex: (id: string) => invoke<Index>('redux_index', { id }),
   reduxTextures: (id: string, archive: string, entry: string) => invoke<Tex[]>('redux_textures', { id, archive, entry }),

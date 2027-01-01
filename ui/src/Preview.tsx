@@ -11,7 +11,7 @@ const SUN = 0.115, MOON = 0.35;
 export type Found = Record<string, string>;
 export type Shoot = () => string | null;
 /** Модель із гри. `rev` змінюється, коли треба перечитати файли; `shoot` робить знімок для обкладинки. */
-export function Preview({ id, rev, load: read, shoot, glow, hot, found }: { /** Своя сила світіння: ознака матеріалу → сила. */ glow?: Record<string, number>; /** Матеріал, який треба виділити. */ hot?: string | null; /** Повідомляє колір кожного світного матеріалу на моделі. */ found?: (f: Found) => void; id: string; rev: number; load: (id: string) => Promise<Scene>; shoot?: RefObject<Shoot | null> }) {
+export function Preview({ id, rev, load: read, shoot, glow, hot, found, ready }: { /** Модель намальовано або її немає. */ ready?: () => void; /** Своя сила світіння: ознака матеріалу → сила. */ glow?: Record<string, number>; /** Матеріал, який треба виділити. */ hot?: string | null; /** Повідомляє колір кожного світного матеріалу на моделі. */ found?: (f: Found) => void; id: string; rev: number; load: (id: string) => Promise<Scene>; shoot?: RefObject<Shoot | null> }) {
   const box = useRef<HTMLDivElement>(null);
   const halo = useRef<HTMLCanvasElement>(null);
   const day = useRef({ k: { value: SUN }, halo: { value: 0 } });
@@ -22,6 +22,8 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found }: { /** 
   const [lit, setLit] = useState(false);
   const tell = useRef(found);
   tell.current = found;
+  const done = useRef(ready);
+  done.current = ready;
   const three = useRef<{ group: THREE.Group; frame: () => void; fit: () => void } | null>(null);
   const tint = useRef({ value: 0 });
   const [row, setRow] = useState(0);
@@ -122,7 +124,8 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found }: { /** 
     read(id).then(async (s) => {
       const tex = await load(s);
       const t = three.current;
-      if (!live || !t) return;
+      if (!live) return;
+      if (!t) { done.current?.(); return; }
       clear(t.group);
       lamps.current.clear(); dims.current = [];
       for (const p of s.parts) for (const m of p.model.meshes) {
@@ -173,7 +176,8 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found }: { /** 
       // Автори ховають зайві деталі порожньою моделлю.
       setMsg(t.group.children.length ? '' : 'Модель порожня: автор пака сховав цю деталь');
       if (shown.current !== id) { shown.current = id; t.fit(); } else t.frame();
-    }).catch((e) => live && setMsg(String(e)));
+      done.current?.();
+    }).catch((e) => { if (live) { setMsg(String(e)); done.current?.(); } });
     return () => { live = false; };
   }, [id, rev, read]);
 

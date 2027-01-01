@@ -104,7 +104,6 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
           {on < live.length && <button className="btn-1" disabled={lock} onClick={() => void work('all', async () => { await turn(live, true); return later('Редукс стоїть у грі', 'Редукс стане в гру'); })}><Icon n="download" />{busy === 'all' ? 'Ставимо…' : 'Поставити в гру'}</button>}
         </div></section>
       {!!both && <p className="card !border-warning/50 p-gutter-md">{both === 1 ? 'Дві ввімкнені частини міняють ті самі файли.' : `Деякі ввімкнені частини міняють ті самі файли, таких пар: ${both}.`} Поверх лежить та, що нижче у списку. Порядок міняє стрілка, а власні проєкти завжди лежать поверх модів.</p>}
-      {running && !!l.length && <p className="text-warning">Гра або OpenIV запущені. Зміни стануть у чергу й застосуються, щойно їх закриєте.</p>}
       {!!lost.length && <section className="card !border-warning/50 flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md"><p>Цих частин немає на комп'ютері, але вони є в каталозі: {lost.map((p) => p.name).join(', ')}.</p><button className="btn-1 !text-label-sm" disabled={!!busy} onClick={() => void fetch()}><Icon n="download" />{busy === 'fetch' ? 'Завантажуємо…' : 'Завантажити'}</button></section>}
       {kinds.filter((k) => have.has(k)).map((k) => { const g = l.filter((p) => p.kind === k); return (
         <section key={k} className="card flex flex-col px-gutter-lg">

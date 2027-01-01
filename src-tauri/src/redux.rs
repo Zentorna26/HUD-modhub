@@ -431,6 +431,42 @@ pub fn lacks(new: &Rpf, t: &Path) -> Vec<String> {
     let have = dlc(new);
     Rpf::open(t).map(|x| dlc(&x)).unwrap_or_default().into_iter().filter(|d| !have.contains(d)).collect()
 }
+/// Чи підходить файл до свого місця в грі. Повертає доповнення, яких у ньому бракує.
+fn check(app: &AppHandle, c: &Config, r: &Redux) -> Result<Vec<String>> {
+    let (l, t) = (lib(app, r)?, spot(c, r)?);
+    ensure!(t.is_file(), "у грі немає файлу {}. Перевірте файли гри у Steam, Epic або Rockstar Launcher", r.target);
+    let new = open(&l)?;
+    if r.file == "dlc.rpf" {
+        let was = Rpf::open(&t).ok().and_then(|t| dlc_name(&t));
+        if let (Some(a), Some(b)) = (dlc_name(&new), was) { ensure!(a == b, "цей файл зроблено для {a}, а вибрано місце {b}. Така заміна зламала б гру") }
+    }
+    Ok(lacks(&new, &t))
+}
+#[derive(Serialize)]
+pub struct Put { lack: Vec<String>, /** Гра запущена: зробиться після виходу. */ queued: bool }
+/// Ставить або прибирає весь файл: одразу чи після виходу з гри.
+#[tauri::command(async)]
+pub fn redux_switch(app: AppHandle, s: State<App>, id: String, on: bool, force: bool) -> Res<Put> {
+    if !game_running() {
+        let lack = if on { redux_install(app, s, id, force)? } else { redux_uninstall(app, s, id)?; vec![] };
+        return Ok(Put { lack, queued: false });
+    }
+    say((|| {
+        load_keys(&app);
+        let c = s.config.lock().unwrap().clone();
+        let r = get(&c, &id)?;
+        ensure!(r.place == if on { Place::Library } else { Place::Game }, "цей файл уже {}", if on { "стоїть у грі" } else { "прибрано з гри" });
+        // Перевіряємо зараз, поки людина тут і може відповісти.
+        if on { let lack = check(&app, &c, &r)?; if !force && !lack.is_empty() { return Ok(Put { lack, queued: false }) } }
+        crate::queue::add(&app, &s, vec![crate::queue::Job { kind: "redux".into(), id, action: if on { "on" } else { "off" }.into(), name: nice(&r.name, &r.file), plan: None }])?;
+        Ok(Put { lack: vec![], queued: true })
+    })())
+}
+/// Виконує дію з черги. Якщо файл уже в потрібному стані, робити нічого.
+pub fn queued(app: &AppHandle, s: &App, id: &str, on: bool) -> Res<()> {
+    let at = say(get(&s.config.lock().unwrap(), id))?.place;
+    match (on, at) { (true, Place::Library) => redux_install(app.clone(), app.state(), id.into(), true).map(|_| ()), (false, Place::Game) => redux_uninstall(app.clone(), app.state(), id.into()), _ => Ok(()) }
+}
 /// Повертає папки доповнень, яких у редуксі бракує. Порожній список означає, що встановлено.
 #[tauri::command(async)]
 pub fn redux_install(app: AppHandle, s: State<App>, id: String, force: bool) -> Res<Vec<String>> {
@@ -442,16 +478,8 @@ pub fn redux_install(app: AppHandle, s: State<App>, id: String, force: bool) -> 
         let r = get(&c, &id)?;
         ensure!(r.place == Place::Library, "цей редукс уже стоїть у грі");
         let (l, t) = (lib(&app, &r)?, spot(&c, &r)?);
-        ensure!(t.is_file(), "у грі немає файлу {}. Перевірте файли гри у Steam, Epic або Rockstar Launcher", r.target);
-        let new = open(&l)?;
-        if r.file == "dlc.rpf" {
-            let was = Rpf::open(&t).ok().and_then(|t| dlc_name(&t));
-            if let (Some(a), Some(b)) = (dlc_name(&new), was) { ensure!(a == b, "цей файл зроблено для {a}, а вибрано місце {b}. Така заміна зламала б гру") }
-        }
-        if !force {
-            let lack = lacks(&new, &t);
-            if !lack.is_empty() { return Ok(lack) }
-        }
+        let lack = check(&app, &c, &r)?;
+        if !force && !lack.is_empty() { return Ok(lack) }
         if let Some(x) = c.reduxes.iter().find(|x| x.place == Place::Game && x.target == r.target) { out(&app, &s, &x.id.clone())? }
         let c = s.config.lock().unwrap().clone();
         let (old, tmp) = (aside(&t), beside(&t, &format!(".hudplus-{id}")));
@@ -522,7 +550,7 @@ pub fn redux_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
                 let _ = fs::remove_dir_all(Journal::new(&t).dir());
             } else { out(&app, &s, &id)? }
         }
-        s.edit(|c| { c.reduxes.retain(|r| r.id != id); c.queue.retain(|q| !q.plan.as_ref().is_some_and(|p| p.picks.iter().any(|p| p.id == id))); if r.place != Place::Live { c.projects.iter_mut().filter(|p| p.redux.as_deref() == Some(&id)).for_each(|p| p.auto = false) } Ok(()) })?;
+        s.edit(|c| { c.reduxes.retain(|r| r.id != id); c.queue.retain(|q| !(q.kind == "redux" && q.id == id) && !q.plan.as_ref().is_some_and(|p| p.picks.iter().any(|p| p.id == id))); if r.place != Place::Live { c.projects.iter_mut().filter(|p| p.redux.as_deref() == Some(&id)).for_each(|p| p.auto = false) } Ok(()) })?;
         if r.place != Place::Live { let _ = fs::remove_dir_all(root(&app)?.join(&id)); }
         Ok(())
     })())
@@ -698,6 +726,10 @@ pub fn redux_undo(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<u
     })())
 }
 /// Дістає файли скіна в порожню папку.
+/// Той самий скін із того самого пака завжди має однаковий id.
+pub fn skin_id(id: &str, archive: &str, dir: &str, weapon: &str) -> String {
+    format!("skin-{}", Sha256::digest(format!("{id}|{archive}|{dir}|{weapon}")).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+}
 fn skin(app: &AppHandle, r: &Rpf, dir: &str, weapon: &str) -> Result<Vec<PathBuf>> {
     let tmp = app.path().app_cache_dir()?.join("redux-skin");
     let _ = fs::remove_dir_all(&tmp);
@@ -734,10 +766,10 @@ pub fn redux_mod(app: AppHandle, s: State<App>, id: String, archive: String, dir
         let d = get(&c, &id)?;
         let r = open(&inner(&here(&app, &c, &d)?, &archive))?;
         let files = skin(&app, &r, &dir, &weapon)?;
-        let key: String = Sha256::digest(format!("{id}|{archive}|{dir}|{weapon}")).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        let m = crate::pack::Manifest { id: format!("skin-{key}"), name: title.chars().take(80).collect(), pack: d.name.trim().chars().take(60).collect::<String>().trim().into(), author: "не вказано".into(), version: "1.0.0".into(), category: "gunpack".into(), description: format!("Скін із «{}»{}.", d.name, if dir.is_empty() { String::new() } else { format!(", папка {dir}") }), weapon, ..Default::default() };
+        let key = skin_id(&id, &archive, &dir, &weapon);
+        let m = crate::pack::Manifest { id: key.clone(), name: title.chars().take(80).collect(), pack: d.name.trim().chars().take(60).collect::<String>().trim().into(), author: "не вказано".into(), version: "1.0.0".into(), category: "gunpack".into(), description: format!("Скін із «{}»{}.", d.name, if dir.is_empty() { String::new() } else { format!(", папка {dir}") }), weapon, ..Default::default() };
         let cover = cover.as_deref().and_then(|c| c.strip_prefix("data:image/jpeg;base64,")).map(|c| base64::engine::general_purpose::STANDARD.decode(c)).transpose()?;
-        let to = app.path().app_cache_dir()?.join(format!("skin-{key}.hudmod"));
+        let to = app.path().app_cache_dir()?.join(format!("{key}.hudmod"));
         crate::pack::write(m, &files, cover, &to)?;
         Ok(to)
     })())

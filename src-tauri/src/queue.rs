@@ -1,19 +1,19 @@
 //! Черга: що ввімкнути, вимкнути чи видалити, щойно закриють гру.
-use crate::{batch, mods, say, App, Res};
+use crate::{batch, mods, redux, say, App, Res};
 use anyhow::Result;
 use hudplus::game_running;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
-pub struct Job { /** mod | project | batch */ pub kind: String, pub id: String, /** on | top | off | remove */ pub action: String, pub name: String, /** Що саме ставити, якщо це набір. */ #[serde(default, skip_serializing_if = "Option::is_none")] pub plan: Option<batch::Plan> }
+pub struct Job { /** mod | project | batch | redux */ pub kind: String, pub id: String, /** on | top | off | remove | swap */ pub action: String, pub name: String, /** Що саме ставити, якщо це набір. */ #[serde(default, skip_serializing_if = "Option::is_none")] pub plan: Option<batch::Plan> }
 
 /// Ставить у чергу. Нове рішення про той самий скін замінює попереднє.
 pub fn add(app: &AppHandle, s: &App, jobs: Vec<Job>) -> Result<()> {
     s.edit(|c| {
         for j in jobs {
             c.queue.retain(|q| q.kind != j.kind || q.id != j.id);
-            if j.kind == "batch" { c.queue.push(j); continue }
+            if j.kind == "batch" || j.kind == "redux" { c.queue.push(j); continue }
             let on = if j.kind == "project" { c.projects.iter().find(|p| p.id == j.id).map(|p| p.auto) } else { c.mods.iter().find(|m| m.manifest.id == j.id).map(|m| m.enabled) };
             // Повернули, як є зараз: робити нічого не треба.
             let idle = match j.action.as_str() { "on" => on == Some(true), "off" => on == Some(false), _ => false };
@@ -38,9 +38,9 @@ pub fn run(app: &AppHandle, s: &App) -> Vec<String> {
         // Однакові дії поспіль виконуємо разом: так кожен архів переписується один раз.
         let n = if j.kind == "mod" { list[i..].iter().take_while(|x| x.kind == "mod" && x.action == j.action).count() } else { 1 };
         let part = &list[i..i + n];
-        if j.kind == "batch" {
+        if j.kind == "batch" || j.kind == "redux" {
             // Набір ставиться весь або ніяк, тому те, що йому не вдалося частково, повторювати нема сенсу.
-            let r = match &j.plan { Some(p) => batch::install(app, s, p.clone()).map(|o| o.failed), None => batch::undo(app, s, j.id.clone()).map(|_| vec![]) };
+            let r = match &j.plan { _ if j.kind == "redux" => redux::queued(app, s, &j.id, j.action == "on").map(|_| vec![]), Some(p) if j.action == "swap" => batch::swap(app, s, p.clone()).map(|_| vec![]), Some(p) => batch::install(app, s, p.clone()).map(|o| o.failed), None => batch::undo(app, s, j.id.clone()).map(|_| vec![]) };
             match r {
                 Ok(f) => { failed.extend(f); let _ = s.edit(|c| { c.queue.retain(|q| q != j); Ok(()) }); }
                 Err(e) => failed.push(format!("{}: {e}", j.name)),

@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Variant { archive: String, dir: String }
 #[derive(Serialize)]
-pub struct Choice { name: String, variants: Vec<Variant> }
+pub struct Choice { name: String, variants: Vec<Variant>, /** Який варіант стоїть у грі. */ now: Option<usize> }
 
 /// Що поставили одним натисканням.
 #[derive(Serialize, Deserialize, Clone)]
@@ -67,6 +67,15 @@ fn choose(name: &str, all: &[Spot]) -> Vec<Spot> {
 }
 
 struct Parts { guns: Vec<Choice>, /** (вкладений архів, шлях, місця) */ files: Vec<(String, String, Vec<Spot>)>, lost: Vec<String> }
+/// Зброя запису з усіма варіантами скінів. Разом їх не поставити: гравець вибирає, а без вибору беремо перший.
+fn choices(x: &redux::Index) -> Vec<Choice> {
+    let mut out: Vec<Choice> = vec![];
+    for g in &x.weapons {
+        let v = Variant { archive: x.archives[g.archive].clone(), dir: g.dir.clone() };
+        match out.iter_mut().find(|c| c.name == g.name) { Some(c) => c.variants.push(v), None => out.push(Choice { name: g.name.clone(), variants: vec![v], now: None }) }
+    }
+    out
+}
 /// Розкладає запис на зброю та окремі файли з відомим місцем.
 fn parts(app: &AppHandle, s: &App, id: &str) -> Result<Parts> {
     let x = redux::redux_index(app.clone(), app.state(), id.into()).map_err(anyhow::Error::msg)?;
@@ -77,13 +86,8 @@ fn parts(app: &AppHandle, s: &App, id: &str) -> Result<Parts> {
         if g.is_none() { *g = Some(scan::run(&game)?.weapons) }
         g.iter().flatten().map(|w| w.name.clone()).collect()
     };
-    let (mut guns, mut lost): (Vec<Choice>, Vec<String>) = (vec![], vec![]);
-    for g in &x.weapons {
-        if !have.contains(&g.name) { lost.push(g.name.clone()); continue }
-        // Кілька варіантів однієї зброї разом не поставити: гравець вибирає, а без вибору беремо перший.
-        let v = Variant { archive: x.archives[g.archive].clone(), dir: g.dir.clone() };
-        match guns.iter_mut().find(|c| c.name == g.name) { Some(c) => c.variants.push(v), None => guns.push(Choice { name: g.name.clone(), variants: vec![v] }) }
-    }
+    let (mut guns, mut lost) = (vec![], vec![]);
+    for g in choices(&x) { if have.contains(&g.name) { guns.push(g) } else { lost.push(g.name) } }
     let loose: Vec<(String, String)> = x.files.iter().filter(|f| !leaf(&f.1).starts_with("w_") || !["ytd", "ydr"].contains(&crate::ext(Path::new(&f.1)).as_str())).map(|f| (x.archives[f.0].clone(), f.1.clone())).collect();
     let at = index(&game, &loose.iter().map(|f| leaf(&f.1)).collect());
     let mut files = vec![];
@@ -275,6 +279,69 @@ pub fn undo(app: &AppHandle, s: &App, key: String) -> Res<()> {
         if on { redux::redux_uninstall(app.clone(), app.state(), id.clone())? }
     }
     say(s.edit(|c| { c.batches.retain(|b| b.key != key); Ok(()) }))
+}
+#[derive(Serialize)]
+pub struct Shelf { id: String, name: String, guns: Vec<Choice> }
+/// Зброя поставленого набору, для якої в ньому є й інші скіни.
+#[tauri::command(async)]
+pub fn batch_variants(app: AppHandle, s: State<App>, key: String) -> Res<Vec<Shelf>> {
+    say((|| {
+        load_keys(&app);
+        let c = s.config.lock().unwrap().clone();
+        let b = c.batches.iter().find(|b| b.key == key).context("цей редукс уже відкочено")?;
+        let on = |id: &str| b.mods.iter().any(|m| m == id) && c.mods.iter().any(|m| m.manifest.id == id);
+        let mut out = vec![];
+        for r in c.reduxes.iter().filter(|r| r.place == Place::Library && r.target.is_empty() && (r.batch == key || r.id == key)) {
+            let x = redux::redux_index(app.clone(), app.state(), r.id.clone()).map_err(anyhow::Error::msg)?;
+            let guns: Vec<Choice> = choices(&x).into_iter().filter(|g| g.variants.len() > 1).filter_map(|mut g| {
+                g.now = Some(g.variants.iter().position(|v| on(&redux::skin_id(&r.id, &v.archive, &v.dir, &g.name)))?);
+                Some(g)
+            }).collect();
+            if !guns.is_empty() { out.push(Shelf { id: r.id.clone(), name: redux::nice(&r.name, &r.file), guns }) }
+        }
+        Ok(out)
+    })())
+}
+/// «Змінити варіант»: нові скіни стають на місце попередніх. true: гра запущена, зробиться після виходу.
+#[tauri::command(async)]
+pub fn batch_swap(app: AppHandle, s: State<App>, plan: Plan) -> Res<bool> {
+    if game_running() {
+        say(queue::add(&app, &s, vec![Job { kind: "batch".into(), id: plan.key.clone(), action: "swap".into(), name: plan.name.clone(), plan: Some(plan) }]))?;
+        return Ok(true);
+    }
+    swap(&app, &s, plan).map(|_| false)
+}
+pub fn swap(app: &AppHandle, s: &App, Plan { key, picks, titles, .. }: Plan) -> Res<()> {
+    if game_running() { return Err("закрийте гру та OpenIV, а тоді повторіть".into()) }
+    load_keys(app);
+    let c = s.config.lock().unwrap().clone();
+    let b = say(c.batches.iter().find(|b| b.key == key).context("цей редукс уже відкочено"))?;
+    let old: BTreeSet<String> = c.mods.iter().map(|m| m.manifest.id.clone()).collect();
+    let (mut src, mut gone) = (vec![], vec![]);
+    for p in &picks {
+        let x = redux::redux_index(app.clone(), app.state(), p.id.clone())?;
+        for g in choices(&x) {
+            let Some(v) = p.variants.get(&g.name).filter(|v| g.variants.contains(v)) else { continue };
+            let id = |v: &Variant| redux::skin_id(&p.id, &v.archive, &v.dir, &g.name);
+            gone.extend(g.variants.iter().filter(|x| *x != v).map(id).filter(|i| b.mods.contains(i) && old.contains(i)));
+            let t = titles.get(&g.name).cloned().unwrap_or_else(|| g.name.clone());
+            src.push(redux::redux_mod(app.clone(), app.state(), p.id.clone(), v.archive.clone(), v.dir.clone(), g.name.clone(), t, None)?);
+        }
+    }
+    if src.is_empty() { return Err("не вибрано іншого варіанта".into()) }
+    // Спершу нові скіни лягають поверх попередніх. Не вийшло: прибираємо їх, і в грі лишається те, що було.
+    let m = mods::mods_put(app.clone(), app.state(), src.into_iter().map(|p| Src { id: None, path: Some(p) }).collect(), true);
+    let fresh: Vec<String> = s.config.lock().unwrap().mods.iter().map(|m| m.manifest.id.clone()).filter(|i| !old.contains(i)).collect();
+    let bad = match &m { Ok(m) if m.failed.is_empty() => None, Ok(m) => Some(m.failed.join("; ")), Err(e) => Some(e.clone()) };
+    if let Some(e) = bad {
+        let back = fresh.is_empty() || mods::set_many(app, s, &fresh, "remove").is_ok_and(|m| m.failed.is_empty());
+        return Err(if back { format!("{e}. Попередній варіант лишився на місці") } else { format!("{e}. Вимкніть зайві скіни в «Моїх модах»") });
+    }
+    let fresh = m?.ids;
+    say(s.edit(|c| { if let Some(b) = c.batches.iter_mut().find(|b| b.key == key) { for i in fresh { if !b.mods.contains(&i) { b.mods.push(i) } } } Ok(()) }))?;
+    let r = say(mods::set_many(app, s, &gone, "remove"))?;
+    say(s.edit(|c| { let have: BTreeSet<String> = c.mods.iter().map(|m| m.manifest.id.clone()).collect(); if let Some(b) = c.batches.iter_mut().find(|b| b.key == key) { b.mods.retain(|i| !gone.contains(i) || have.contains(i)) } Ok(()) }))?;
+    if r.failed.is_empty() { Ok(()) } else { Err(format!("новий варіант стоїть, але попередній прибрати не вдалося: {}", r.failed.join("; "))) }
 }
 /// Набори, з яких у грі або в бібліотеці ще щось лишилося.
 pub fn live(c: &Config) -> Vec<String> {

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Job, type Redux, type Tex, type Needs } from './api';
 import { ManyButton, Picked, type useInstall } from './Mods';
 import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
-import { BatchDialog, batchesOf, within, type Batch } from './Batch';
+import { BatchDialog, SwapDialog, batchesOf, within, type Batch } from './Batch';
 import type { Builds } from './Build';
 import { kindOf, KINDS, mapTile, type Kind } from './kinds';
 import { Preview, type Shoot } from './Preview';
@@ -23,6 +23,7 @@ const PROBLEM: Record<Exclude<Redux['problem'], ''>, string> = {
 export function useReduxes(say: Say, page: string, go: (p: string) => void, mod: (path: string) => void, moved: () => void, running: boolean, queue: Job[]) {
   const [all, setAll] = useState<{ b: Batch; skipped: string[] } | null>(null);
   const [placed, setPlaced] = useState<string[]>([]);
+  const [swap, setSwap] = useState<Batch | null>(null);
   const [undo, setUndo] = useState<Batch | null>(null);
   const [list, setList] = useState<Redux[]>([]);
   const [busy, setBusy] = useState('');
@@ -37,8 +38,8 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
   useEffect(() => { const off = listen('projects', () => void load()); return () => { void off.then((f) => f()); }; }, [load]);
   useEffect(() => { const off = listen<number>('redux-progress', (e) => setPct(e.payload)); return () => { void off.then((f) => f()); }; }, []);
   const act = async (id: string, go: () => Promise<string>) => { setBusy(id); setPct(0); try { const m = await go(); if (m) say(m); } catch (e) { say(String(e), true); } setBusy(''); await load(); };
-  const install = (r: Redux, force = false) => act(r.id, async () => { setLack(null); const dlc = await api.reduxInstall(r.id, force); if (dlc.length) { setLack({ r, dlc }); return ''; } moved(); return `${r.name}: стоїть у грі, попередній файл збережено`; });
-  const uninstall = (r: Redux) => act(r.id, async () => { await api.reduxUninstall(r.id); moved(); return `${r.name}: прибрано з гри, попередній файл повернуто`; });
+  const install = (r: Redux, force = false) => act(r.id, async () => { setLack(null); const { lack: dlc, queued } = await api.reduxSwitch(r.id, true, force); if (dlc.length) { setLack({ r, dlc }); return ''; } moved(); return queued ? `${r.name}: стане, щойно закриєте гру` : `${r.name}: стоїть у грі, попередній файл збережено`; });
+  const uninstall = (r: Redux) => act(r.id, async () => { const { queued } = await api.reduxSwitch(r.id, false); moved(); return queued ? `${r.name}: прибереться, щойно закриєте гру` : `${r.name}: прибрано з гри, попередній файл повернуто`; });
   const remove = (r: Redux) => act(r.id, async () => { setDrop(null); await api.reduxRemove(r.id); moved(); return `${r.name}: прибрано`; });
   /** Один доданий запис одразу відкриваємо. */
   const bring = async (paths: string[], name = '') => {
@@ -79,6 +80,7 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
   const dialog = (
     <>
       {all && <BatchDialog b={all.b} skipped={all.skipped} running={running} say={say} onClose={() => setAll(null)} done={() => setAll(null)} moved={async () => { await load(); moved(); }} />}
+      {swap && <SwapDialog b={swap} running={running} say={say} onClose={() => setSwap(null)} moved={async () => { await load(); moved(); }} />}
       {undo && <Modal title={`Відкотити ${undo.name}?`} onClose={() => setUndo(null)}><p>HUD+ прибере з гри все, що поставили разом із цього редуксу, і поверне попередні файли. Сам редукс залишиться тут, його можна буде поставити знову.</p><p className="text-on-surface-variant">Якщо ви змінювали в цих скінах силу світіння, вона скинеться.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(null)}>Скасувати</button><button className="btn-1" onClick={() => void undoAll(undo)}>Відкотити</button></div></Modal>}
       {made && <Modal title="Додати редукс або ган-пак" onClose={() => setMade(null)}>
         <p className="mono break-all">{made.path}</p>
@@ -97,14 +99,17 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
       </Modal>}
     </>
   );
-  return { queue, unqueue: (b: Batch) => act(b.key, async () => { await api.clearQueue('batch', b.key); moved(); return ''; }), placed, every: (b: Batch) => setAll({ b, skipped: [] }), undoAll: setUndo, list, hover, busy, pct, load, install, uninstall, pick, pickDir, drop: setDrop, dialog, target: (r: Redux, t: string) => act(r.id, async () => { await api.reduxTarget(r.id, t); return ''; }) };
+  return { queue, swap: setSwap, unqueue: (kind: 'batch' | 'redux', id: string) => act(id, async () => { await api.clearQueue(kind, id); moved(); return ''; }), placed, every: (b: Batch) => setAll({ b, skipped: [] }), undoAll: setUndo, list, hover, busy, pct, load, install, uninstall, pick, pickDir, drop: setDrop, dialog, target: (r: Redux, t: string) => act(r.id, async () => { await api.reduxTarget(r.id, t); return ''; }) };
 }
 type Red = ReturnType<typeof useReduxes>;
 
+const Waits = ({ text, busy, stop }: { text: string; busy: boolean; stop: () => void }) => <span className="flex flex-wrap items-center justify-end gap-gutter-sm"><span className="text-body-sm text-warning">{text} після виходу з гри</span><button className="btn-2" disabled={busy} onClick={stop}>Скасувати</button></span>;
 function Actions({ r, red, running }: { r: Redux; red: Red; running: boolean }) {
-  const lock = running || !!red.busy;
-  const tip = running ? 'Спершу закрийте гру та OpenIV' : undefined;
+  const lock = !!red.busy;
+  const tip = running ? 'Зробиться, щойно закриєте гру' : undefined;
   if (red.busy === r.id) return <button className="btn-1 !text-label-sm" disabled>Зачекайте…</button>;
+  const wait = red.queue.find((q) => q.kind === 'redux' && q.id === r.id);
+  if (wait) return <Waits text={wait.action === 'off' ? 'Прибереться' : 'Стане'} busy={lock} stop={() => red.unqueue('redux', r.id)} />;
   if (r.problem || r.place === 'live') return null;
   if (r.place === 'game') return <button className="btn-2" disabled={lock} title={tip} onClick={() => void red.uninstall(r)}><Icon n="history" />Прибрати з гри</button>;
   return r.options.length ? <button className="btn-1 !text-label-sm" disabled={lock || !r.target} title={r.target ? tip : 'Спершу оберіть файл гри'} onClick={() => void red.install(r)}><Icon n="download" />Встановити весь файл</button> : null;
@@ -113,9 +118,9 @@ function Actions({ r, red, running }: { r: Redux; red: Red; running: boolean }) 
 function All({ b, red, running }: { b: Batch; red: Red; running: boolean }) {
   if (red.busy === b.key) return <button className="btn-1 !text-label-sm" disabled>Зачекайте…</button>;
   const wait = red.queue.find((q) => q.kind === 'batch' && q.id === b.key);
-  if (wait) return <span className="flex flex-wrap items-center justify-end gap-gutter-sm"><span className="text-body-sm text-warning">{wait.action === 'off' ? 'Відкотиться' : 'Стане'} після виходу з гри</span><button className="btn-2" disabled={!!red.busy} onClick={() => red.unqueue(b)}>Скасувати</button></span>;
+  if (wait) return <Waits text={wait.action === 'off' ? 'Відкотиться' : wait.action === 'swap' ? 'Варіант зміниться' : 'Стане'} busy={!!red.busy} stop={() => red.unqueue('batch', b.key)} />;
   if (b.list.every((r) => r.place === 'live' || r.problem)) return null;
-  if (red.placed.includes(b.key)) return <button className="btn-2" disabled={!!red.busy} title={running ? 'Відкотиться, щойно закриєте гру' : undefined} onClick={() => red.undoAll(b)}><Icon n="history" />Відкотити цей редукс</button>;
+  if (red.placed.includes(b.key)) return <span className="flex flex-wrap justify-end gap-gutter-sm">{b.list.some((r) => r.place === 'library' && !r.target && r.on > 0) && <button className="btn-2" disabled={!!red.busy} onClick={() => red.swap(b)}>Змінити варіант</button>}<button className="btn-2" disabled={!!red.busy} title={running ? 'Відкотиться, щойно закриєте гру' : undefined} onClick={() => red.undoAll(b)}><Icon n="history" />Відкотити цей редукс</button></span>;
   return <button className="btn-1 !text-label-sm" disabled={!!red.busy} onClick={() => red.every(b)}><Icon n="download" />Поставити все одразу</button>;
 }
 function Target({ r, red }: { r: Redux; red: Red }) {
@@ -144,7 +149,6 @@ export function ReduxList({ red, running, open: go }: { red: Red; running: boole
         </section>))}
         <section className="grid md:grid-cols-2 gap-gutter-lg empty:hidden">{batchesOf(red.list).filter((b) => b.list.length === 1).map((b) => card(b.list[0], true))}</section></>
         : <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Icon n="layers" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Перетягніть сюди редукс або ган-пак</h2><p className="text-on-surface-variant max-w-lg text-balance">Підійде папка на кшталт patchday8ng, .rpf, ZIP, RAR, 7z або окремі .ytd. Якщо редукс уже стоїть у грі, виберіть update.rpf у її папці: копіювати його не доведеться.</p>{add}</section>}
-      {running && !!red.list.length && <p className="text-warning">Гра або OpenIV запущені. «Поставити все одразу» та «Відкотити» виконаються, щойно ви їх закриєте.</p>}
     </main>
   );
 }
