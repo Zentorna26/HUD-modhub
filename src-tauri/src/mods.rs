@@ -130,23 +130,30 @@ fn locate(c: &Config, m: &Manifest, files: &[PathBuf], guns: &mut Option<Vec<sca
     bail!("не знайшли в грі зброю з цього мода")
 }
 
+pub fn files(app: &AppHandle, id: &str) -> Result<Vec<PathBuf>> { pack::contents(&root(app)?.join(id)) }
 /// Шари архіву: увімкнені моди по порядку, а поверх них власні проєкти користувача.
 pub fn stack(app: &AppHandle, c: &Config, archive: &Path) -> Result<Vec<Vec<PathBuf>>> {
     let dir = root(app)?;
     let mut all = vec![];
     for m in c.mods.iter().filter(|m| m.enabled && m.archive == archive) { all.push(pack::contents(&dir.join(&m.manifest.id))?) }
-    for p in c.projects.iter().filter(|p| p.auto && p.archive == archive) { all.push(hudplus::project::files(&p.dir).unwrap_or_default()) }
+    let mut own: Vec<_> = c.projects.iter().filter(|p| p.auto && p.archive == archive).collect();
+    own.sort_by_key(|p| p.top);
+    for p in own { all.push(hudplus::project::files(&p.dir).unwrap_or_default()) }
     Ok(all)
 }
-/// Перераховує архів після зміни списку модів. `extra`: файли мода, який щойно вимкнули або прибрали.
-pub fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], label: &str) -> Result<()> {
+/// Що зміниться в архіві з таким списком модів. `extra`: файли, які щойно вимкнули або прибрали.
+pub fn plan(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>> {
     let r = open(archive)?;
-    let base = layers::Bases::new(&r, archive);
-    let all = stack(app, c, archive)?;
     let entries: BTreeSet<String> = layers::targets(&r, extra)?.into_keys().collect();
-    let items = layers::compose(&r, &base, &entries, &all)?;
+    layers::compose(&r, &layers::Bases::new(&r, archive), &entries, &stack(app, c, archive)?)
+}
+/// Перераховує архів після зміни списку модів.
+pub fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], label: &str) -> Result<()> {
+    let items = plan(app, c, archive, extra)?;
     if items.is_empty() { return Ok(()) }
+    let r = open(archive)?;
     r.replace(&format!("{MARK}{label}"), &items)?;
+    let base = layers::Bases::new(&r, archive);
     for (n, x) in &items { base.wrote(n, x)? }
     Ok(())
 }

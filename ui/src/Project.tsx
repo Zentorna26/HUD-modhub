@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileName, mb, role, shortPath, type Project, type Standard, type Status, type View } from './api';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
-import { Head, Icon, Modal, Ticks, type Back } from './ui';
+import { Head, Icon, Modal, Switch, Ticks, type Back } from './ui';
 
-const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Пауза' };
+const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Вимкнено' };
 const TONE: Record<Status['phase'], string> = {
   idle: 'bg-primary-container border-primary/40 text-on-primary-container', working: 'bg-primary-container border-primary/40 text-on-primary-container', applied: 'bg-primary-container border-primary/40 text-on-primary-container',
   waiting: 'bg-warning/10 border-warning/50 text-warning', error: 'bg-error/10 border-error/50 text-error', paused: 'bg-surface-container-high border-outline-variant text-on-surface-variant',
@@ -14,6 +14,13 @@ const TONE: Record<Status['phase'], string> = {
 
 /** Спершу те, що перемальовують найчастіше: колір, далі рельєф і блиск, наліпки й палітра. */
 const order = (t: string) => (/decal|pal$/i.test(t) ? 4 : /_(n|nm|s|sm)$/i.test(t) ? 2 : 0) + +/_mag/i.test(t);
+
+/** Вмикає або вимикає скін і пояснює, що гравець побачить далі. */
+export async function flip(p: Project, on: boolean) {
+  const r = await api.switch(p.id, on);
+  if (on) return '';
+  return r.stuck ? 'Вимкнено, але ці самі файли стояли в грі ще до HUD+, тому вигляд не зміниться' : r.left.length ? `Скін вимкнено. На цій зброї лишилося: ${r.left.join(', ')}` : 'Скін прибрано з гри';
+}
 
 export function ProjectScreen({ p, status, author, running, reload, say, back }: { back: Back; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [view, setView] = useState<View | null>(null);
@@ -50,8 +57,9 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
   }, [add]);
 
   const pick = async () => { const f = await open({ multiple: true, filters: [{ name: 'Скін', extensions: ['png', 'ytd', 'ydr', 'zip', 'hudmod'] }] }); if (f) await add(f); };
-  const toggle = (auto: boolean, downloads: boolean) => api.update(p.id, auto, downloads).then(reload).catch(fail);
-  const rollback = (all: boolean) => { setUndo(false); api.rollback(p.id, all).then((n) => { say(n ? 'Файли гри повернуто. Автовставку призупинено.' : 'Змін немає'); reload(); refresh(); }).catch(fail); };
+  const [turning, setTurning] = useState(false);
+  const turn = async (on: boolean) => { setTurning(true); await flip(p, on).then((m) => { if (m) say(m); }).catch(fail); setTurning(false); reload(); refresh(); };
+  const rollback = () => { setUndo(false); api.rollback(p.id, true).then((n) => { say(n ? 'Файли гри повернуто, скіни вимкнено' : 'Змін немає'); reload(); refresh(); }).catch(fail); };
 
   const put = async (texture: string) => { const f = await open({ filters: [{ name: 'PNG', extensions: ['png'] }] }); if (f) api.add(p.id, [f], texture).then(() => { say('Файл додано в проєкт'); setSide('mine'); refresh(); }).catch(fail); };
   const out = async (what: string | null) => {
@@ -63,7 +71,7 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
     await api.standardSave(p.id, what, to).then(() => say(`Збережено: ${fileName(to)}`)).catch(fail);
     setBusy(false);
   };
-  const drop1 = (file: string) => api.drop(p.id, file).then((game) => { say(game ? 'Файл прибрано, зміну в грі скасовано' : p.auto ? 'Файл прибрано з проєкту' : 'Файл прибрано з проєкту. Гру не змінено, бо автовставку вимкнено'); refresh(); }).catch(fail);
+  const drop1 = (file: string) => api.drop(p.id, file).then((game) => { say(game ? 'Файл прибрано, зміну в грі скасовано' : p.auto ? 'Файл прибрано з проєкту' : 'Файл прибрано з проєкту. Гру не змінено, бо скін вимкнено'); refresh(); }).catch(fail);
 
   // Текстури гри разом зі стандартними: у різних версіях зброї набір трохи відрізняється.
   const key = (t: string) => t.toLowerCase();
@@ -100,8 +108,8 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
 
       <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md">
         <div className="flex flex-wrap gap-x-gutter-lg gap-y-gutter-sm">
-          <label className="flex items-center gap-gutter-sm cursor-pointer"><input type="checkbox" className="check" checked={p.auto} onChange={(e) => toggle(e.target.checked, p.downloads)} />Вставляти автоматично</label>
-          <label className="flex items-center gap-gutter-sm cursor-pointer"><input type="checkbox" className="check" checked={p.downloads} onChange={(e) => toggle(p.auto, e.target.checked)} />Забирати із «Завантажень»</label>
+          <Switch on={p.auto} set={(v) => void turn(v)} disabled={turning} label="Скін у грі"><span><span className="block font-label text-label-lg">Скін у грі: {turning ? 'змінюємо…' : p.auto ? 'увімкнено' : 'вимкнено'}</span><span className="block text-body-sm text-on-surface-variant">{!p.auto ? 'Файли проєкту на місці, у гру не потрапляють' : own ? 'Нові файли вставляються самі' : 'З\'явиться, щойно додасте файл'}</span></span></Switch>
+          <label className="flex items-center gap-gutter-sm cursor-pointer"><input type="checkbox" className="check" checked={p.downloads} onChange={(e) => api.downloads(p.id, e.target.checked).then(reload).catch(fail)} />Забирати із «Завантажень»</label>
         </div>
         <div className="flex flex-wrap gap-gutter-sm">
           <button className="btn-2" onClick={() => api.openFolder(p.id).catch(fail)}><Icon n="folder" />Папка проєкту</button>
@@ -149,8 +157,7 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
         <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
           <div><h2 className="font-headline text-headline-md">Зміни в архіві гри</h2><p className="mono select-text" title={p.archive}>{shortPath(p.archive)}</p></div>
           <div className="flex gap-gutter-sm">
-            <button className="btn-2" disabled={!view?.changes.length || running} onClick={() => rollback(false)}><Icon n="history" />Скасувати останню</button>
-            <button className="btn-2" disabled={!view?.changes.length || running} onClick={() => setUndo(true)}>Повернути все</button>
+            <button className="btn-2" disabled={!view?.changes.length || running} onClick={() => setUndo(true)}><Icon n="history" />Повернути все</button>
           </div>
         </header>
         {running && !!view?.changes.length && <p className="text-body-sm text-warning">Щоб повернути файли, закрийте гру та OpenIV.</p>}
@@ -171,8 +178,8 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
       {pack && view && <Pack p={p} view={view} author={author} cover={now === 'std' ? null : shoot.current?.() ?? null} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); reload(); }} />}
       {undo && (
         <Modal title="Повернути всі файли?" onClose={() => setUndo(false)}>
-          <p>Буде скасовано змін: {view?.changes.length}. Архів стане таким, яким був до першої вставки через HUD+, разом зі змінами інших проєктів і модів у ньому. PNG у папках проєктів залишаться.</p>
-          <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={() => rollback(true)}>Повернути все</button></div>
+          <p>Буде скасовано змін: {view?.changes.length}. Архів стане таким, яким був до першої вставки через HUD+, разом зі змінами інших проєктів і модів у ньому. Файли в папках проєктів залишаться. Щоб прибрати лише цей скін, вистачить перемикача «Скін у грі».</p>
+          <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={rollback}>Повернути все</button></div>
         </Modal>
       )}
     </main>

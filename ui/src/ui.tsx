@@ -66,6 +66,14 @@ export const Tick = ({ on, set, label, disabled }: { on: boolean; set: (v: boole
   <input type="checkbox" className="check shrink-0" aria-label={label} checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} />
 );
 
+/** Вимикач із підписом стану. */
+export const Switch = ({ on, set, label, disabled, children }: { on: boolean; set: (v: boolean) => void; label: string; disabled?: boolean; children?: ReactNode }) => (
+  <button role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => set(!on)} className="flex items-center gap-gutter-sm text-left rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
+    <span aria-hidden className={`relative shrink-0 w-11 h-6 rounded-full border transition-colors ${on ? 'bg-primary border-primary' : 'bg-surface-container-lowest border-outline'}`}><span className={`absolute top-[3px] w-4 h-4 rounded-full transition-[left] ${on ? 'left-[23px] bg-surface-dim' : 'left-[3px] bg-outline'}`} /></span>
+    {children}
+  </button>
+);
+
 /** true, коли вікно розгорнуте на весь екран: тоді кути прямі. */
 export function useMaximized() {
   const [max, setMax] = useState(false);

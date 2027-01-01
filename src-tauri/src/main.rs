@@ -31,8 +31,11 @@ struct Project {
     weapon: String,
     archive: PathBuf,
     dir: PathBuf,
-    /// Вставляти зміни автоматично.
+    /// Чи ввімкнено скін у грі. Поки ввімкнено, нові файли проєкту вставляються самі.
     auto: bool,
+    /// Коли скін увімкнули або змінили: новіший лежить поверх.
+    #[serde(default)]
+    top: u64,
     /// Забирати файли з «Завантажень».
     downloads: bool,
     /// Скін для зброї всередині редуксу: переїжджає разом із ним.
@@ -47,6 +50,8 @@ struct Config {
     /// Порядок важливий: пізніші моди лежать поверх попередніх.
     mods: Vec<mods::Installed>,
     author: Option<String>,
+    /// До 0.9.0 призупинений проєкт міг лишатися в грі. Один раз звіряємо це з файлами.
+    switches: bool,
     reduxes: Vec<redux::Redux>,
 }
 #[derive(Serialize, Clone, Default)]
@@ -214,7 +219,7 @@ fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, a
         let from: Vec<&Ytd> = if plain.is_empty() { files.iter().map(|f| &f.1).collect() } else { plain.iter().collect() };
         for y in from { save_textures(y, &dir.join("з гри"))? }
         let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
-        let p = Project { id, name, weapon, archive, dir, auto: true, downloads: true, redux };
+        let p = Project { id, name, weapon, archive, dir, auto: true, top: now(), downloads: true, redux };
         s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
         s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
         Ok(p)
@@ -229,15 +234,70 @@ fn save_textures(y: &Ytd, dir: &Path) -> Result<()> {
     Ok(())
 }
 #[tauri::command(async)]
-fn update_project(app: AppHandle, s: State<App>, id: String, auto: bool, downloads: bool) -> Res<()> {
-    say(s.edit(|c| { let p = c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?; p.auto = auto; p.downloads = downloads; Ok(()) }))?;
-    if auto { s.seen.lock().unwrap().remove(&id); s.set(&app, &id, "idle", "Стежимо за папкою", vec![]) } else { s.set(&app, &id, "paused", "Автовставку призупинено", vec![]) }
-    Ok(())
+fn project_downloads(s: State<App>, id: String, on: bool) -> Res<()> {
+    say(s.edit(|c| { c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?.downloads = on; Ok(()) }))
 }
-/// Прибирає проєкт зі списку. Файли на диску та зміни в грі не чіпає.
+fn now() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+/// Чи стоїть скін проєкту в грі: з увімкненим проєктом архів не мав би змінитися.
+fn in_game(app: &AppHandle, s: &App, id: &str) -> Result<bool> {
+    let mut c = s.config.lock().unwrap().clone();
+    let p = c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?;
+    (p.auto, p.top) = (true, u64::MAX);
+    let p = p.clone();
+    let own = project::files(&p.dir)?;
+    if own.is_empty() { return Ok(false) }
+    Ok(mods::plan(app, &c, &p.archive, &own)?.is_empty() || project::build(&open(&p.archive)?, &own)?.0.is_empty())
+}
+/// Прибирає з гри скін лише цього проєкту. Викликати, тримаючи `op`.
+fn take_out(app: &AppHandle, s: &App, id: &str) -> Result<()> {
+    let mut c = s.config.lock().unwrap().clone();
+    let p = c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?;
+    p.auto = false;
+    let p = p.clone();
+    // Папку могли видалити: тоді відомо лише, що зникло все, і прибирати нічого.
+    let own = project::files(&p.dir).unwrap_or_default();
+    if game_running() {
+        // Скін, який ще чекає на вихід із гри, можна скасувати й зараз.
+        ensure!(own.is_empty() || mods::plan(app, &c, &p.archive, &own)?.is_empty(), "скін уже в грі. Закрийте гру та OpenIV, а тоді повторіть");
+    } else if !own.is_empty() { mods::rebuild(app, &c, &p.archive, &own, &format!("{}: вимкнено", p.name))? }
+    s.edit(|c| { c.projects.iter_mut().filter(|p| p.id == id).for_each(|p| p.auto = false); Ok(()) })
+}
+#[derive(Serialize, Default)]
+struct Switched { /** Що ще ввімкнено для тих самих файлів. */ left: Vec<String>, /** Скін лишився: він стояв у файлі ще до HUD+. */ stuck: bool }
+/// Вмикає або вимикає скін проєкту в грі. Інші скіни й моди лишаються на місці.
 #[tauri::command(async)]
-fn forget_project(s: State<App>, id: String) -> Res<()> {
-    say(s.edit(|c| { c.projects.retain(|p| p.id != id); Ok(()) }))
+fn project_switch(app: AppHandle, s: State<App>, id: String, on: bool) -> Res<Switched> {
+    say((|| {
+        load_keys(&app);
+        let _g = s.op.lock().unwrap();
+        if on {
+            s.edit(|c| { let p = c.projects.iter_mut().find(|p| p.id == id).context("проєкт не знайдено")?; (p.auto, p.top) = (true, now()); Ok(()) })?;
+            s.seen.lock().unwrap().remove(&id);
+            s.set(&app, &id, "idle", "Скін увімкнено", vec![]);
+            return Ok(Switched::default());
+        }
+        take_out(&app, &s, &id)?;
+        s.set(&app, &id, "paused", "Скін вимкнено", vec![]);
+        let c = s.config.lock().unwrap().clone();
+        let p = s.project(&id)?;
+        let name = |f: &PathBuf| f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let own: BTreeSet<String> = project::files(&p.dir).unwrap_or_default().iter().map(name).collect();
+        let meets = |v: Vec<PathBuf>| v.iter().any(|f| own.contains(&name(f)));
+        let mut left: Vec<String> = c.projects.iter().filter(|x| x.auto && x.archive == p.archive && meets(project::files(&x.dir).unwrap_or_default())).map(|x| x.name.clone()).collect();
+        left.extend(c.mods.iter().filter(|m| m.enabled && m.archive == p.archive && mods::files(&app, &m.manifest.id).is_ok_and(&meets)).map(|m| m.manifest.name.clone()));
+        Ok(Switched { stuck: left.is_empty() && in_game(&app, &s, &p.id).unwrap_or(false), left })
+    })())
+}
+/// Прибирає проєкт зі списку разом зі скіном у грі. Файли на диску лишаються.
+#[tauri::command(async)]
+fn forget_project(app: AppHandle, s: State<App>, id: String) -> Res<()> {
+    say((|| {
+        let _g = s.op.lock().unwrap();
+        // Якщо архіву чи папки вже немає, проєкт усе одно має зникнути зі списку.
+        if s.project(&id)?.auto { if let Err(e) = take_out(&app, &s, &id) { ensure!(!game_running(), "{e:#}") } }
+        s.edit(|c| { c.projects.retain(|p| p.id != id); Ok(()) })
+    })())
 }
 
 #[derive(Serialize)]
@@ -398,7 +458,7 @@ fn add_files(app: AppHandle, s: State<App>, id: String, paths: Vec<PathBuf>, tex
 fn open_folder(app: AppHandle, s: State<App>, id: String) -> Res<()> {
     say((|| Ok(app.opener().open_path(s.project(&id)?.dir.to_string_lossy(), None::<&str>)?))())
 }
-/// Після відкату автовставка вимикається, інакше скін одразу повернувся б.
+/// Після відкату скіни вимикаються, інакше скін одразу повернувся б.
 #[tauri::command(async)]
 fn rollback(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<usize> {
     say((|| {
@@ -454,13 +514,15 @@ fn pull_downloads(app: &AppHandle, p: &Project, since: &mut SystemTime) -> Resul
 
 fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: bool) -> Result<()> {
     let _g = s.op.lock().unwrap();
+    // Поки чекали на чергу, скін могли вимкнути.
+    if !s.project(&p.id).is_ok_and(|p| p.auto) { return Ok(()) }
     if p.downloads { let _ = pull_downloads(app, p, since); }
-    let now: HashMap<_, _> = project::files(&p.dir)?.into_iter().filter_map(|f| { let t = f.metadata().ok()?.modified().ok()?; Some((f, t)) }).collect();
+    let have: HashMap<_, _> = project::files(&p.dir)?.into_iter().filter_map(|f| { let t = f.metadata().ok()?.modified().ok()?; Some((f, t)) }).collect();
     let old = s.seen.lock().unwrap().get(&p.id).cloned().unwrap_or_default();
-    let mut fresh: Vec<_> = now.iter().filter(|(f, t)| old.get(*f) != Some(t)).map(|(f, _)| f.clone()).collect();
-    if fresh.is_empty() || now.values().any(|t| t.elapsed().is_ok_and(|e| e < Duration::from_millis(900))) { return Ok(()) }
+    let mut fresh: Vec<_> = have.iter().filter(|(f, t)| old.get(*f) != Some(t)).map(|(f, _)| f.clone()).collect();
+    if fresh.is_empty() || have.values().any(|t| t.elapsed().is_ok_and(|e| e < Duration::from_millis(900))) { return Ok(()) }
     // Після помилки повторюємо всі файли, бо жоден із них не потрапив у гру.
-    if s.status.lock().unwrap().get(&p.id).is_some_and(|x| x.phase == "error") { fresh = now.keys().cloned().collect() }
+    if s.status.lock().unwrap().get(&p.id).is_some_and(|x| x.phase == "error") { fresh = have.keys().cloned().collect() }
     fresh.sort();
     let names = || fresh.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
     if running {
@@ -471,7 +533,7 @@ fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: 
     }
     s.set(app, &p.id, "working", "Вставляємо в гру", names());
     // Помилковий файл не пробуємо знову, доки його не змінять.
-    s.seen.lock().unwrap().insert(p.id.clone(), now);
+    s.seen.lock().unwrap().insert(p.id.clone(), have);
     let r = open(&p.archive)?;
     let (items, log) = project::build(&r, &fresh)?;
     if items.is_empty() {
@@ -482,6 +544,7 @@ fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: 
         for (n, _) in &items { base.get(&r, n)?; }
         r.replace(&format!("{}: {}", p.name, names().join(", ")), &items)?;
         for (n, x) in &items { base.wrote(n, x)? }
+        s.edit(|c| { c.projects.iter_mut().filter(|x| x.id == p.id).for_each(|x| x.top = now()); Ok(()) })?;
         s.set(app, &p.id, "applied", "Скін у грі", log);
     }
     Ok(())
@@ -497,6 +560,13 @@ fn watch(app: AppHandle) {
         let running = game_running();
         if was != Some(running) { let _ = app.emit("running", running); was = Some(running) }
         if matches!(*s.keys.lock().unwrap(), "" | "search") && s.config.lock().unwrap().game.is_some() { continue }
+        if !s.config.lock().unwrap().switches {
+            let _g = s.op.lock().unwrap();
+            let off: Vec<_> = s.config.lock().unwrap().projects.iter().filter(|p| !p.auto).cloned().collect();
+            let on: Vec<String> = off.iter().filter(|p| in_game(&app, &s, &p.id).unwrap_or(false)).map(|p| p.id.clone()).collect();
+            let _ = s.edit(|c| { c.projects.iter_mut().filter(|p| on.contains(&p.id)).for_each(|p| p.auto = true); c.switches = true; Ok(()) });
+            if !on.is_empty() { let _ = app.emit("projects", ()); }
+        }
         let list = s.config.lock().unwrap().projects.clone();
         for p in list.iter().filter(|p| p.auto) {
             if let Err(e) = tick(&app, &s, p, since.entry(p.id.clone()).or_insert(start), running) {
@@ -583,7 +653,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

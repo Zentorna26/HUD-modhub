@@ -9,11 +9,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod, type PackInfo } from './api';
 import { Catalog, ModPage, MyMods, PackPage, useInstall } from './Mods';
-import { ProjectScreen } from './Project';
+import { flip, ProjectScreen } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
 import { bySection, fullName } from './parts';
 import './style.css';
-import { Head, Icon, Logo, Modal, Ticks, useMaximized, WindowButtons } from './ui';
+import { Head, Icon, Logo, Modal, Switch, Ticks, useMaximized, WindowButtons } from './ui';
 import { version } from '../../src-tauri/tauri.conf.json';
 
 const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
@@ -55,7 +55,7 @@ function App() {
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
-    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
+    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen('projects', reload), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
     return () => off.forEach((o) => void o.then((f) => f()));
   }, [reload]);
   // Повертаємось туди, де гортали.
@@ -108,7 +108,7 @@ function App() {
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
           : curRed ? <ReduxScreen key={curRed.id} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
           : mod ? <ModPage key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
-          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Скін вимкнено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
@@ -125,6 +125,8 @@ function App() {
 
 function Projects({ config, status, go, make, reload, say }: { config: Config; status: Record<string, Status>; go: (id: string) => void; make: () => void; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [drop, setDrop] = useState<Project | null>(null);
+  const [busy, setBusy] = useState('');
+  const turn = async (p: Project, on: boolean) => { setBusy(p.id); await flip(p, on).then((m) => { if (m) say(m); }).catch((e) => say(String(e), true)); setBusy(''); reload(); };
   return (
     <main className="flex flex-col gap-gutter-lg">
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="DEV MODE" note={`ПРОЄКТІВ: ${config.projects.length}`} title="Мої проєкти" text="Один проєкт для одного скіна. HUD+ стежить за його папкою і сам оновлює файли гри." />
@@ -133,13 +135,13 @@ function Projects({ config, status, go, make, reload, say }: { config: Config; s
         <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.projects.map((p) => { const s = status[p.id]; return (
           <article key={p.id} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg hover:border-primary/50 transition-colors">
             <div className="flex flex-col gap-gutter-xs"><span className="font-mono text-mono-sm text-primary">{weaponName(p.weapon).toUpperCase()}</span><h2 className="font-headline text-headline-md break-words">{p.name}</h2><span className="mono break-words" title={p.archive}>{shortPath(p.archive)}</span></div>
-            <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? (p.auto ? IDLE.text : 'Автовставку призупинено')}</p>
-            <div className="flex justify-between pt-gutter-md border-t border-outline-variant/40"><button className="btn-2 !px-2" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>
+            <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? (p.auto ? IDLE.text : 'Скін вимкнено')}</p>
+            <div className="flex items-center gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><Switch on={p.auto} disabled={!!busy} set={(v) => void turn(p, v)} label={`Скін ${p.name} у грі`}><span className={`text-body-sm ${p.auto ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.id ? 'Змінюємо…' : p.auto ? 'Увімкнено' : 'Вимкнено'}</span></Switch><button className="btn-2 !px-2 ml-auto" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>
           </article>); })}</section>
       ) : (
         <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Logo /><h2 className="font-headline text-headline-lg">Створіть перший скін</h2><p className="text-on-surface-variant max-w-md text-balance">Оберіть зброю, і HUD+ дістане її текстури з гри та покаже модель у 3D.</p><button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button></section>
       )}
-      {drop && <Modal title="Прибрати проєкт зі списку?" onClose={() => setDrop(null)}><p>Папка проєкту залишиться на диску, а скін залишиться в грі. Щоб повернути файли гри, спершу натисніть «Повернути все» у проєкті.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => api.forget(drop.id).then(() => { setDrop(null); reload(); }).catch((e) => say(String(e), true))}>Прибрати</button></div></Modal>}
+      {drop && <Modal title="Прибрати проєкт зі списку?" onClose={() => setDrop(null)}><p>Скін зникне з гри, а папка проєкту з вашими файлами залишиться на диску.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => api.forget(drop.id).then(() => { setDrop(null); reload(); }).catch((e) => say(String(e), true))}>Прибрати</button></div></Modal>}
     </main>
   );
 }

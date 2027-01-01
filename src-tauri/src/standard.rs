@@ -143,7 +143,7 @@ pub fn standard_save(app: AppHandle, s: State<App>, id: String, what: Option<Str
     })())
 }
 
-/// Прибирає з проєкту ваш файл. Якщо автовставку ввімкнено, у гру повертається те, що було під ним.
+/// Прибирає з проєкту ваш файл. Якщо скін увімкнено, у гру повертається те, що було під ним.
 /// Повертає true, коли файл гри справді змінено.
 #[tauri::command(async)]
 pub fn project_drop(app: AppHandle, s: State<App>, id: String, file: String) -> Res<bool> {
