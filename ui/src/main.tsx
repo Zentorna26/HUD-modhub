@@ -19,6 +19,7 @@ import { version } from '../../src-tauri/tauri.conf.json';
 
 const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
 
+const NONE: Config['queue'] = [];
 const TOP = ['catalog', 'mods', 'reduxes', 'projects'];
 
 function App() {
@@ -55,7 +56,7 @@ function App() {
   // Відкат у проєкті міг вимкнути моди.
   useEffect(() => { if (page === 'mods' || page === 'projects' || page.startsWith('build:')) api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh, running);
-  const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); }, running);
+  const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); }, running, raw?.queue ?? NONE);
   const col = useBuilds(config?.builds ?? [], () => { reload(); refresh(); }, say);
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
@@ -118,7 +119,7 @@ function App() {
           : mod ? <ModPage key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
           : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} mods={mods} toMods={toMods} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Скін вимкнено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} mods={mods} catalog={cat.items} toMods={toMods} />}
-        {!!config.queue.length && <section aria-label="Черга" className="sticky bottom-4 z-30 card !bg-surface-container-high !border-warning/50 flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-sm"><div className="min-w-0"><p className="font-label text-label-lg">Чекає на вихід із гри: {config.queue.length}</p><p className="text-body-sm text-on-surface-variant break-words">{config.queue.slice(0, 6).map((q) => `${q.name} (${q.action === 'off' ? 'вимкнути' : q.action === 'remove' ? 'видалити' : 'увімкнути'})`).join(', ')}{config.queue.length > 6 ? ` та ще ${config.queue.length - 6}` : ''}. Якщо закриєте HUD+, зміни чекатимуть до його наступного запуску.</p></div><button className="btn-2 shrink-0" onClick={() => api.clearQueue().then(reload).catch((e) => say(String(e), true))}>Скасувати чергу</button></section>}
+        {!!config.queue.length && <section aria-label="Черга" className="sticky bottom-4 z-30 card !bg-surface-container-high !border-warning/50 flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-sm"><div className="min-w-0"><p className="font-label text-label-lg">Чекає на вихід із гри: {config.queue.length}</p><p className="text-body-sm text-on-surface-variant break-words">{config.queue.slice(0, 6).map((q) => `${q.name} (${q.kind === 'batch' ? (q.action === 'off' ? 'відкотити' : 'поставити все') : q.action === 'off' ? 'вимкнути' : q.action === 'remove' ? 'видалити' : 'увімкнути'})`).join(', ')}{config.queue.length > 6 ? ` та ще ${config.queue.length - 6}` : ''}. Якщо закриєте HUD+, зміни чекатимуть до його наступного запуску.</p></div><button className="btn-2 shrink-0" onClick={() => api.clearQueue().then(reload).catch((e) => say(String(e), true))}>Скасувати чергу</button></section>}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
       </div>

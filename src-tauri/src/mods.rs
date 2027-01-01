@@ -401,7 +401,7 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
 pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String) -> Res<Many> {
     if game_running() {
         let have = s.config.lock().unwrap().mods.clone();
-        let jobs: Vec<crate::queue::Job> = ids.iter().filter_map(|i| have.iter().find(|m| m.manifest.id == *i)).map(|m| crate::queue::Job { kind: "mod".into(), id: m.manifest.id.clone(), action: action.clone(), name: m.manifest.name.clone() }).collect();
+        let jobs: Vec<crate::queue::Job> = ids.iter().filter_map(|i| have.iter().find(|m| m.manifest.id == *i)).map(|m| crate::queue::Job { kind: "mod".into(), id: m.manifest.id.clone(), action: action.clone(), name: m.manifest.name.clone(), plan: None }).collect();
         // Вимкнені моди гри не торкаються, їх можна видалити одразу.
         if !(action == "remove" && have.iter().all(|m| !m.enabled || !ids.contains(&m.manifest.id))) {
             let n = jobs.len();

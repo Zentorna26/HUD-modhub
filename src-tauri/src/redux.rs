@@ -201,7 +201,7 @@ fn relayer(app: &AppHandle, c: &Config, file: &Path, on: bool) -> Result<()> {
 }
 
 #[derive(Serialize)]
-pub struct Row { id: String, name: String, file: String, target: String, place: Place, size: u64, changes: usize, options: Vec<String>, problem: &'static str, /** Ключ набору: усе, що додали разом. */ batch: String, set: String }
+pub struct Row { id: String, name: String, file: String, target: String, place: Place, size: u64, changes: usize, options: Vec<String>, problem: &'static str, /** Ключ набору: усе, що додали разом. */ batch: String, set: String, /** Скільки скінів і наборів файлів звідси ввімкнено в грі. */ on: usize }
 pub fn outer(c: &Config) -> Vec<String> {
     let Some(g) = &c.game else { return vec![] };
     scan::files(g).iter().filter_map(|p| Some(p.strip_prefix(g).ok()?.to_string_lossy().replace('\\', "/"))).collect()
@@ -233,12 +233,13 @@ pub fn reduxes(app: AppHandle, s: State<App>) -> Res<Vec<Row>> {
     Ok(c.reduxes.iter().zip(known).map(|(r, known)| {
         let p = here(&app, &c, r).ok();
         Row {
-            id: r.id.clone(), name: r.name.clone(), file: r.file.clone(), target: r.target.clone(), place: r.place,
+            id: r.id.clone(), name: nice(&r.name, &r.file), file: r.file.clone(), target: r.target.clone(), place: r.place,
             size: p.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len()),
             changes: p.and_then(|p| Journal::new(&p).records().ok()).map_or(0, |v| v.len()),
             options: known.map_or_else(|| all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(&r.file)).cloned().collect(), |k| vec![k]),
             problem: problem(&app, &c, r),
             batch: if r.batch.is_empty() { r.id.clone() } else { r.batch.clone() },
+            on: c.mods.iter().filter(|m| m.enabled && (m.manifest.id == format!("files-{}", r.id) || m.manifest.id.starts_with("skin-") && m.manifest.description.starts_with(&format!("Скін із «{}»", r.name)))).count(),
             set: if r.set.is_empty() { r.name.clone() } else { r.set.clone() },
         }
     }).collect())
@@ -255,6 +256,14 @@ fn new_id() -> Result<String> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
     let old = LAST.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |l| Some(now.max(l + 1))).unwrap();
     Ok(format!("{:x}", now.max(old + 1)))
+}
+/// «Neon City: Neon City.zip/update.rpf» → «Neon City: update.rpf». Назва архіву, в якому все принесли, нічого не додає.
+pub fn nice(name: &str, file: &str) -> String {
+    let Some((title, rest)) = name.split_once(": ") else { return name.into() };
+    let pack = |x: &str| ["zip", "rar", "7z", "oiv"].contains(&ext(Path::new(x)).as_str());
+    let v: Vec<&str> = rest.split('/').filter(|x| !pack(x)).collect();
+    let v = v.join("/");
+    format!("{title}: {}", if v.is_empty() || v.eq_ignore_ascii_case(title) { file } else { &v })
 }
 fn short(s: &str) -> String { s.trim().chars().take(110).collect() }
 /// «Patchday 8», «patchday8ng_guns» → 8
@@ -513,7 +522,7 @@ pub fn redux_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
                 let _ = fs::remove_dir_all(Journal::new(&t).dir());
             } else { out(&app, &s, &id)? }
         }
-        s.edit(|c| { c.reduxes.retain(|r| r.id != id); if r.place != Place::Live { c.projects.iter_mut().filter(|p| p.redux.as_deref() == Some(&id)).for_each(|p| p.auto = false) } Ok(()) })?;
+        s.edit(|c| { c.reduxes.retain(|r| r.id != id); c.queue.retain(|q| !q.plan.as_ref().is_some_and(|p| p.picks.iter().any(|p| p.id == id))); if r.place != Place::Live { c.projects.iter_mut().filter(|p| p.redux.as_deref() == Some(&id)).for_each(|p| p.auto = false) } Ok(()) })?;
         if r.place != Place::Live { let _ = fs::remove_dir_all(root(&app)?.join(&id)); }
         Ok(())
     })())
@@ -745,6 +754,10 @@ pub fn by_mod(label: &str) -> bool { label.starts_with(MARK) }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn names() {
+        for (a, f, b) in [("Neon City: Neon City.zip/update.rpf", "update.rpf", "Neon City: update.rpf"), ("Neon: Neon.rar", "dlc.rpf", "Neon: dlc.rpf"), ("Two: A/update.rpf", "update.rpf", "Two: A/update.rpf"), ("Neon: patchday8ng", "dlc.rpf", "Neon: patchday8ng"), ("Neon: окремі файли", "skins.rpf", "Neon: окремі файли"), ("Просто", "dlc.rpf", "Просто")] { assert_eq!(nice(a, f), b) }
+    }
     #[test]
     fn places() {
         let all: Vec<String> = ["update/update.rpf", "update/x64/dlcpacks/patchday8ng/dlc.rpf", "update/x64/dlcpacks/patchday12ng/dlc.rpf", "update/x64/dlcpacks/mpapartment/dlc.rpf"].map(String::from).into();

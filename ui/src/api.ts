@@ -10,7 +10,7 @@ export type Build = { id: string; name: string; parts: string[] };
 /** Власний пак у «Моїх модах». */
 export type OwnPack = { id: string; info: PackInfo; mods: string[] };
 /** Дія, яка чекає на вихід із гри. */
-export type Job = { kind: 'mod' | 'project'; id: string; action: 'on' | 'top' | 'off' | 'remove'; name: string };
+export type Job = { kind: 'mod' | 'project' | 'batch'; id: string; action: 'on' | 'top' | 'off' | 'remove'; name: string };
 export type Needs = { add: { archive: string; entry: string; why: string }[]; absent: string[] };
 export type Clash = { a: string; b: string; files: string[] };
 export type Section = { path: string; files: number; same: number; absent: number; skipped: number };
@@ -26,9 +26,10 @@ export type Standard = { from: string; sure: boolean; files: { name: string; siz
 export type View = { slots: Slot[]; whole: string[]; changes: { id: number; label: string }[] };
 export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indices: number[]; diffuse: string | null; normal: string | null; palette: string | null; emissive: number; glow: string | null; bucket: number };
 export type Lamp = { key: string; author: number; now: number; files: string[] };
-export type Redux = { id: string; name: string; file: string; target: string; place: 'library' | 'game' | 'live'; size: number; changes: number; options: string[]; problem: '' | 'covered' | 'replaced' | 'outdated' | 'missing'; /** Записи, додані разом, мають однаковий ключ. */ batch: string; set: string };
+export type Redux = { id: string; name: string; file: string; target: string; place: 'library' | 'game' | 'live'; size: number; changes: number; options: string[]; problem: '' | 'covered' | 'replaced' | 'outdated' | 'missing'; /** Записи, додані разом, мають однаковий ключ. */ batch: string; set: string; /** Скільки скінів і наборів файлів звідси ввімкнено. */ on: number };
+export type Variant = { archive: string; dir: string };
 /** Крок «Поставити все одразу». */
-export type Step = { id: string; name: string; kind: 'file' | 'parts' | 'none'; target: string; options: string[]; on: boolean; note: string; force: boolean; guns: string[]; places: number; lost: string[]; done: boolean };
+export type Step = { id: string; name: string; kind: 'file' | 'parts' | 'none'; target: string; options: string[]; on: boolean; note: string; force: boolean; guns: { name: string; variants: Variant[] }[]; places: number; lost: string[]; done: boolean };
 export type Gun = { name: string; archive: number; dir: string; files: string[]; model: boolean };
 export type Index = { archives: string[]; files: [number, string, number][]; weapons: Gun[]; locked: { path: string; why: string }[] };
 export type Tex = { name: string; width: number; height: number; image: string };
@@ -61,8 +62,8 @@ export const api = {
   reduxes: () => invoke<Redux[]>('reduxes'),
   reduxAdd: (paths: string[], name: string) => invoke<{ ids: string[]; skipped: string[] }>('redux_add', { paths, name }),
   plan: (ids: string[]) => invoke<Step[]>('batch_plan', { ids }),
-  installAll: (key: string, name: string, picks: { id: string; force: boolean }[], titles: Record<string, string>) => invoke<{ files: number; mods: number; failed: string[] }>('batch_install', { key, name, picks, titles }),
-  undoAll: (key: string) => invoke<void>('batch_undo', { key }),
+  installAll: (key: string, name: string, picks: { id: string; force: boolean; variants: Record<string, Variant> }[], titles: Record<string, string>) => invoke<{ files: number; mods: number; failed: string[]; queued: boolean }>('batch_install', { plan: { key, name, picks, titles } }),
+  undoAll: (key: string) => invoke<boolean>('batch_undo', { key }),
   batches: () => invoke<string[]>('batches'),
   reduxTarget: (id: string, target: string) => invoke<void>('redux_target', { id, target }),
   reduxInstall: (id: string, force: boolean) => invoke<string[]>('redux_install', { id, force }),
@@ -88,7 +89,7 @@ export const api = {
   setCover: (id: string, cover: string) => invoke<void>('project_cover', { id, cover }),
   covers: () => invoke<Record<string, string>>('project_covers'),
   needs: (id: string, files: [string, string][]) => invoke<Needs>('redux_needs', { id, files }),
-  clearQueue: () => invoke<void>('queue_clear', { kind: null, id: null }),
+  clearQueue: (kind: Job['kind'] | null = null, id: string | null = null) => invoke<void>('queue_clear', { kind, id }),
   rename: (id: string, name: string) => invoke<void>('project_rename', { id, name }),
   savePack: (id: string | null, info: PackInfo, mods: string[], projects: string[]) => invoke<OwnPack>('pack_save', { id, info, mods, projects }),
   forgetPack: (id: string) => invoke<void>('pack_forget', { id }),

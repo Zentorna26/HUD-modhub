@@ -325,7 +325,7 @@ fn project_switch(app: AppHandle, s: State<App>, id: String, on: bool) -> Res<Sw
             return Ok(Switched::default());
         }
         if game_running() && s.project(&id)?.auto && !idle_now(&app, &s, &id)? {
-            queue::add(&app, &s, vec![queue::Job { kind: "project".into(), name: s.project(&id)?.name, action: "off".into(), id: id.clone() }])?;
+            queue::add(&app, &s, vec![queue::Job { kind: "project".into(), name: s.project(&id)?.name, action: "off".into(), id: id.clone(), plan: None }])?;
             s.set(&app, &id, "waiting", "Вимкнеться, щойно закриєте гру", vec![]);
             return Ok(Switched { queued: true, ..Default::default() });
         }
