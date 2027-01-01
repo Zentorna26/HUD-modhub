@@ -198,11 +198,11 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
             <article className="card lg:col-span-8 flex flex-col gap-gutter-md p-gutter-lg min-h-[620px]">
               {tab === 'guns' ? (gun ? <>
                 <header className="flex flex-wrap items-center justify-between gap-gutter-md"><h2 className="font-headline text-headline-md">{title(gun)}</h2><div className="flex flex-wrap gap-gutter-sm">
-                  <button className="btn-2" disabled={busy} onClick={() => void skin(gun)}><Icon n="add" />Зробити свій скін</button>
+                  {gun.files.some((f) => /\.ytd$/i.test(f)) && <button className="btn-2" disabled={busy} onClick={() => void skin(gun)}><Icon n="add" />Зробити свій скін</button>}
                   {r.place === 'library' && <><button className="btn-2" disabled={busy || !!inst.busy} title="Зберегти вимкненим, без змін у грі" onClick={() => void put(gun, true)}><Icon n="library" />В «Мої моди»</button><button className="btn-1 !text-label-sm" disabled={busy || running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void put(gun, false)}><Icon n="download" />Поставити скін</button></>}</div></header>
                 {gun.model && r.place === 'library' && <p className="text-body-sm text-on-surface-variant">У паку є власна модель цієї зброї, вона встановиться разом із текстурами.</p>}
                 <div className="h-[360px] flex"><Preview id={`${x.archives[gun.archive]}|${gun.dir}|${gun.name}`} rev={rev} load={scene} shoot={shoot} /></div>
-                {gun.files.filter((f) => /\.ytd$/i.test(f)).map((f) => <Textures key={f} r={r} i={{ archive: x.archives[gun.archive], path: f, size: 0 }} rev={rev} lock={lock} change={change} say={say} />)}
+                {[...gun.files].sort((a, b) => +/\.ydr$/i.test(a) - +/\.ydr$/i.test(b)).map((f) => <Textures key={f} r={r} i={{ archive: x.archives[gun.archive], path: f, size: 0 }} rev={rev} lock={lock} change={change} say={say} />)}
               </> : <Empty t="Виберіть зброю зі списку." />)
                 : item && isTex(item) === (tab === 'tex') ? (tab === 'tex' ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
                 : <Empty t={tab === 'tex' ? 'Виберіть файл текстур зі списку.' : 'Виберіть файл зі списку. Текстові можна редагувати просто тут.'} />}
@@ -239,12 +239,12 @@ function Textures(p: Part) {
   return (
     <section className="flex flex-col gap-gutter-md">
       <FileHead {...p} />
-      {err ? <p className="text-error break-words">{err}</p> : !t ? <p className="text-on-surface-variant">Читаємо текстури…</p> : !t.length ? <p className="text-on-surface-variant">Текстури в цьому файлі мають формат, який HUD+ поки не показує. Файл можна зберегти або замінити цілком.</p>
+      {err ? <p className="text-error break-words">{err}</p> : !t ? <p className="text-on-surface-variant">Читаємо текстури…</p> : !t.length ? <p className="text-on-surface-variant">{/\.ydr$/i.test(i.path) ? 'У цю модель текстури не вшито.' : 'Текстури в цьому файлі мають формат, який HUD+ поки не показує. Файл можна зберегти або замінити цілком.'}</p>
         : <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-gutter-md">{t.map((x) => (
           <figure key={x.name} className="flex flex-col rounded-md border border-outline-variant/60 bg-surface-container-low/80 overflow-hidden">
             <div className="checker h-36 flex items-center justify-center p-gutter-sm"><img src={x.image} alt={x.name} className="max-w-full max-h-full object-contain" /></div>
             <figcaption className="flex flex-col gap-gutter-sm p-gutter-sm"><span><span className="block font-label text-label-sm break-all select-text" title={x.name.toLowerCase().startsWith('w_') ? role(x.name) : undefined}>{x.name}</span><span className="mono">{x.width}×{x.height}</span></span>
-              {/\.ytd$/i.test(i.path) && <span className="flex gap-gutter-xs"><button className="btn-2 !px-gutter-sm flex-1" disabled={lock} onClick={() => void swap(x)}><Icon n="upload" />Замінити</button><button className="btn-2 !px-2" aria-label={`Зберегти ${x.name} як PNG`} title="Зберегти PNG" onClick={() => void out(x)}><Icon n="download" /></button></span>}</figcaption>
+              {/\.(ytd|ydr)$/i.test(i.path) && <span className="flex gap-gutter-xs"><button className="btn-2 !px-gutter-sm flex-1" disabled={lock} onClick={() => void swap(x)}><Icon n="upload" />Замінити</button><button className="btn-2 !px-2" aria-label={`Зберегти ${x.name} як PNG`} title="Зберегти PNG" onClick={() => void out(x)}><Icon n="download" /></button></span>}</figcaption>
           </figure>))}</div>}
     </section>
   );

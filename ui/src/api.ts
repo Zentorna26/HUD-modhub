@@ -11,13 +11,13 @@ export type Weapon = { name: string; archive: string; main: boolean };
 export type Keys = '' | 'search' | 'ready' | 'offline' | 'missing';
 export type Slot = { texture: string; width: number; height: number; inside: string[]; file: boolean };
 export type View = { slots: Slot[]; whole: string[]; changes: { id: number; label: string }[] };
-export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indices: number[]; diffuse: string | null; normal: string | null };
+export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indices: number[]; diffuse: string | null; normal: string | null; palette: string | null; emissive: number; bucket: number };
 export type Redux = { id: string; name: string; file: string; target: string; place: 'library' | 'game' | 'live'; size: number; changes: number; options: string[]; problem: '' | 'covered' | 'replaced' | 'outdated' | 'missing' };
 export type Gun = { name: string; archive: number; dir: string; files: string[]; model: boolean };
 export type Index = { archives: string[]; files: [number, string, number][]; weapons: Gun[]; locked: { path: string; why: string }[] };
 export type Tex = { name: string; width: number; height: number; image: string };
 export type Change = { id: number; label: string };
-export type Scene = { parts: { model: { meshes: Mesh[] }; at: [number, number, number] }[]; textures: Record<string, string> };
+export type Scene = { parts: { model: { meshes: Mesh[] }; at: [number, number, number] }[]; textures: Record<string, string>; notes: string[] };
 
 export const api = {
   boot: () => invoke<{ keys: Keys; update: Update; config: Config; running: boolean; status: Record<string, Status> }>('boot'),

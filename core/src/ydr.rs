@@ -15,7 +15,15 @@ pub struct Mesh {
     pub diffuse: Option<String>,
     pub normal: Option<String>,
     pub specular: Option<String>,
+    /// Палітра фарбування: гра множить колір текстури на неї за альфою.
+    pub palette: Option<String>,
+    /// У скільки разів матеріал світиться. 0 — не світиться.
+    pub emissive: f32,
+    /// Черга малювання: 0 — суцільне, 1 — прозоре, 2 — наліпка, 3 — з вирізами.
+    pub bucket: u8,
 }
+#[derive(Clone, Default)]
+struct Mat { tex: [Option<String>; 4], emissive: f32, bucket: u8 }
 #[derive(Serialize, Clone)]
 pub struct Bone {
     pub name: String,
@@ -76,19 +84,25 @@ impl Model {
                 let (p, n) = (r.ptr(s)?, r.get::<1>(s + 0x10)?[0] as usize);
                 let mut data = 0;
                 for k in 0..n { data += r.get::<1>(p + k * 16)?[0] as usize * 16 }
-                let mut m = [None, None, None];
+                let mut m = Mat { bucket: r.get::<1>(s + 0x11)?[0], ..Default::default() };
                 for k in 0..n {
-                    if r.get::<1>(p + k * 16)?[0] != 0 { continue }
                     let h = r.u32(p + n * 16 + data + k * 4)?;
-                    if let (Some(j), Some(t)) = (["DiffuseSampler", "BumpSampler", "SpecSampler"].iter().position(|s| joaat(s) == h), r.opt(p + k * 16 + 8)?) {
-                        m[j] = Some(r.str(r.ptr(t + 0x28)?)?);
+                    if r.get::<1>(p + k * 16)?[0] != 0 {
+                        if h == joaat("emissiveMultiplier") { if let Some(v) = r.opt(p + k * 16 + 8)? { m.emissive = r.f32(v)?.clamp(0.0, 1000.0) } }
+                        continue;
+                    }
+                    if let (Some(j), Some(t)) = (["DiffuseSampler", "BumpSampler", "SpecSampler", "TextureSamplerDiffPal"].iter().position(|s| joaat(s) == h), r.opt(p + k * 16 + 8)?) {
+                        m.tex[j] = Some(r.str(r.ptr(t + 0x28)?)?);
                     }
                 }
                 mats.push(m);
             }
         }
         let mut meshes = vec![];
-        if let Some(l) = r.opt(0x50)? {
+        // Найдокладніший рівень, який є в моделі.
+        let mut lod = None;
+        for o in [0x50, 0x58, 0x60, 0x68] { if lod.is_none() { lod = r.opt(o)? } }
+        if let Some(l) = lod {
             let models = r.ptr(l)?;
             for m in 0..r.u16(l + 8)? {
                 let mo = r.ptr(models + m * 8)?;
@@ -109,7 +123,7 @@ impl Model {
                     }
                     let need = |i: usize, t: &[u64]| at[i].filter(|a| t.contains(&a.1)).map(|a| a.0).context("непідтримуваний формат вершин");
                     let (po, no, uo) = (need(0, &[6, 7])?, need(3, &[6, 7])?, need(6, &[5])?);
-                    let mut q = Mesh { positions: Vec::with_capacity(n * 3), normals: Vec::with_capacity(n * 3), uvs: Vec::with_capacity(n * 2), indices: vec![], diffuse: None, normal: None, specular: None };
+                    let mut q = Mesh { positions: Vec::with_capacity(n * 3), normals: Vec::with_capacity(n * 3), uvs: Vec::with_capacity(n * 2), indices: vec![], diffuse: None, normal: None, specular: None, palette: None, emissive: 0.0, bucket: 0 };
                     for v in 0..n {
                         let b = vd + v * stride;
                         for k in 0..3 { q.positions.push(r.f32(b + po + k * 4)?); q.normals.push(r.f32(b + no + k * 4)?) }
@@ -122,7 +136,7 @@ impl Model {
                         q.indices.push(v as u16);
                     }
                     if let Some(p) = map {
-                        if let Some([a, b, c]) = mats.get(r.u16(p + g * 2)?).cloned() { (q.diffuse, q.normal, q.specular) = (a, b, c) }
+                        if let Some(m) = mats.get(r.u16(p + g * 2)?).cloned() { [q.diffuse, q.normal, q.specular, q.palette] = m.tex; (q.emissive, q.bucket) = (m.emissive, m.bucket) }
                     }
                     meshes.push(q);
                 }

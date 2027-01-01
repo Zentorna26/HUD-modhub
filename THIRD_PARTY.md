@@ -7,3 +7,5 @@ RAR розпаковує код [UnRAR](https://www.rarlab.com/rar_add.htm) Ол
 7z розпаковує [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2), ліцензія Apache-2.0.
 
 Формат `magic.dat` і спосіб його розкодування описано в [CodeWalker](https://github.com/dexyfex/CodeWalker) (dexyfex, Neodymium, Cameron Berry). Сам файл до HUD+ не входить.
+
+Спосіб, у який гра фарбує зброю за палітрою (альфа текстури як номер кольору), і правило лицьового боку граней звірено з шейдерами CodeWalker. Формати BC4, BC5 і BC7 розпаковує [bcdec_rs](https://crates.io/crates/bcdec_rs).

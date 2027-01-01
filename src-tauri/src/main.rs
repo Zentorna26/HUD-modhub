@@ -11,6 +11,7 @@ use anyhow::{ensure, Context, Result};
 use base64::Engine;
 use hudplus::{game_running, journal::Journal, keys, layers, project, rpf::Rpf, ydr::Model, ytd::Ytd};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -258,7 +259,7 @@ fn project_view(s: State<App>, id: String) -> Res<View> {
 #[derive(Serialize)]
 struct Part { model: Model, at: [f32; 3] }
 #[derive(Serialize)]
-struct Scene { parts: Vec<Part>, textures: HashMap<String, String> }
+struct Scene { parts: Vec<Part>, textures: HashMap<String, String>, /** Чого перегляд не зміг показати точно. */ notes: Vec<String> }
 fn data_url(im: image::RgbaImage) -> Result<String> {
     let im = if im.width().max(im.height()) > 1024 { let k = im.width().max(im.height()) as f32 / 1024.0; image::imageops::resize(&im, (im.width() as f32 / k) as u32, (im.height() as f32 / k) as u32, image::imageops::FilterType::Triangle) } else { im };
     let mut b = Cursor::new(vec![]);
@@ -266,35 +267,67 @@ fn data_url(im: image::RgbaImage) -> Result<String> {
     Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b.into_inner())))
 }
 /// Модель і текстури. Спершу шукаємо в `own` (файли на диску), далі в архівах по порядку.
-/// Поруч з архівом вказано папку в ньому, якій віддаємо перевагу.
+/// Поруч з архівом вказано папку в ньому, якій віддаємо перевагу. Другий архів — звичайна гра.
 fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf]) -> Result<Scene> {
-    let load = |n: String| -> Result<Option<Model>> {
-        if let Some(f) = own.iter().find(|f| f.file_name().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&n))) { return Model::parse(&fs::read(f)?).map(Some) }
+    let load = |n: String| -> Result<Option<(Model, Ytd)>> {
+        let both = |b: Vec<u8>| Ok(Some((Model::parse(&b)?, Ytd::parse(&b)?)));
+        if let Some(f) = own.iter().find(|f| f.file_name().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&n))) { return both(fs::read(f)?) }
         for (r, dir) in from {
             let mut v: Vec<_> = r.entries().iter().filter(|e| e.name().eq_ignore_ascii_case(&n)).collect();
             v.sort_by_key(|e| !e.path.starts_with(dir));
-            if let Some(e) = v.first() { return Model::parse(&r.read(e)?).map(Some) }
+            if let Some(e) = v.first() { return both(r.read(e)?) }
         }
         Ok(None)
     };
     let body = match load(format!("{weapon}_hi.ydr"))? { Some(m) => m, None => load(format!("{weapon}.ydr"))?.context("у цьому архіві немає моделі зброї, тому 3D-перегляд недоступний")? };
-    let clip = body.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
-    let mut parts = vec![Part { model: body, at: [0.0; 3] }];
-    if let (Some(at), Ok(Some(model))) = (clip, load(format!("{weapon}_mag1.ydr"))) { parts.push(Part { model, at }) }
+    let clip = body.0.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
+    let mut list = vec![(body, [0.0; 3])];
+    if let (Some(at), Ok(Some(m))) = (clip, load(format!("{weapon}_mag1.ydr"))) { list.push((m, at)) }
     // Кожен наступний набір використовуємо, лише якщо в попередніх текстури немає.
     let mut sets: Vec<Vec<Ytd>> = vec![own.iter().filter(|f| ext(f) == "ytd").map(|f| Ytd::parse(&fs::read(f)?)).collect::<Result<_>>()?];
     for (r, _) in from { sets.push(ytds(r, weapon)?.into_iter().map(|x| x.1).collect()) }
-    let mut textures = HashMap::new();
-    for n in parts.iter().flat_map(|p| &p.model.meshes).flat_map(|m| [&m.diffuse, &m.normal]).flatten() {
-        let k = n.to_lowercase();
-        if textures.contains_key(&k) { continue }
-        let im = match own.iter().find(|f| ext(f) == "png" && clean(f) == k) {
-            Some(f) => Some(image::open(f)?.to_rgba8()),
-            None => sets.iter().find_map(|s| s.iter().flat_map(|y| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0))),
-        };
-        if let Some(im) = im { textures.insert(k, data_url(im)?); }
+    let pick = |s: &[Ytd], k: &str| s.iter().flat_map(|y| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0));
+    let odd = |s: &[Ytd], k: &str| s.iter().any(|y| y.unknown.iter().any(|n| n.eq_ignore_ascii_case(k)));
+    let (mut textures, mut parts) = (HashMap::new(), vec![]);
+    let (mut lost, mut strange, mut plain) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for (i, ((mut model, built), at)) in list.into_iter().enumerate() {
+        let built = [built];
+        for m in &mut model.meshes {
+            for (main, n) in [(true, &mut m.diffuse), (false, &mut m.normal), (false, &mut m.palette)] {
+                let Some(name) = n.clone() else { continue };
+                let k = name.to_lowercase();
+                // Вшиті в модель текстури гра бере першими. Назви в корпусі й магазині можуть збігатися.
+                let inside = built[0].textures.iter().any(|t| t.name.eq_ignore_ascii_case(&k));
+                let key = if inside { format!("{i}|{k}") } else { k.clone() };
+                *n = Some(key.clone());
+                if textures.contains_key(&key) { continue }
+                let im = if inside { pick(&built, &k) } else if odd(&built, &k) { None } else {
+                    match own.iter().find(|f| ext(f) == "png" && clean(f) == k) {
+                        Some(f) => Some(image::open(f)?.to_rgba8()),
+                        None => {
+                            let at = sets.iter().position(|s| odd(s, &k) || s.iter().any(|y| y.textures.iter().any(|t| t.name.eq_ignore_ascii_case(&k))));
+                            if at == Some(2) && main { plain.insert(name.clone()); }
+                            at.and_then(|a| pick(&sets[a], &k))
+                        }
+                    }
+                };
+                match im {
+                    Some(im) => { textures.insert(key, data_url(im)?); }
+                    None if odd(&built, &k) || sets.iter().any(|s| odd(s, &k)) => { strange.insert(name); }
+                    // Сховані деталі автори зводять до одного-двох невидимих трикутників.
+                    None if main && m.indices.len() > 12 => { lost.insert(name); }
+                    None => {}
+                }
+            }
+        }
+        parts.push(Part { model, at });
     }
-    Ok(Scene { parts, textures })
+    let names = |s: BTreeSet<String>| s.into_iter().collect::<Vec<_>>().join(", ");
+    let mut notes = vec![];
+    if !strange.is_empty() { notes.push(format!("Формат цих текстур HUD+ не знає, тому їх не показано: {}.", names(strange))) }
+    if !lost.is_empty() { notes.push(format!("Не знайдено текстур: {}. Ці частини показано сірими.", names(lost))) }
+    if !plain.is_empty() { notes.push(format!("Цих текстур у паку немає, тому їх узято з вашої гри: {}.", names(plain))) }
+    Ok(Scene { parts, textures, notes })
 }
 #[tauri::command(async)]
 fn project_scene(s: State<App>, id: String) -> Res<Scene> {

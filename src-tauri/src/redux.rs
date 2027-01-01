@@ -602,7 +602,7 @@ pub fn redux_replace(app: AppHandle, s: State<App>, id: String, archive: String,
             let b = bytes.clone().context("не вибрано файл")?;
             if let Kind::Res { .. } = e.kind {
                 ensure!(b.len() > 16 && b[..4] == old[..4] && b[4..8] == old[4..8], "це інший тип файлу або файл для GTA V Enhanced");
-                if ext(Path::new(&entry)) == "ytd" { Ytd::parse(&b)?; }
+                if ["ytd", "ydr"].contains(&ext(Path::new(&entry)).as_str()) { Ytd::parse(&b)?; }
             }
             Ok(b)
         };
@@ -661,14 +661,14 @@ pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, d
         let _g = s.op.lock().unwrap();
         let r = open(&inner(&place(&app, &s, &id)?, &archive))?;
         let own = skin(&app, &r, &dir, &weapon)?;
-        let models = |r: &Rpf| { let has = |x: &str| r.entries().iter().any(|e| e.name().eq_ignore_ascii_case(&format!("{weapon}{x}.ydr"))); ((has("") || has("_hi")), has("_mag1")) };
-        if models(&r) == (true, true) { return scene_of(&[(&r, &dir)], &weapon, &own) }
+        let has = |r: &Rpf| r.entries().iter().any(|e| [".ydr", "_hi.ydr"].iter().any(|x| e.name().eq_ignore_ascii_case(&format!("{weapon}{x}"))));
+        // Чого немає в паку, те гра візьме зі своїх файлів. Робимо так само.
         let mut guns = s.guns.lock().unwrap();
         if guns.is_none() { *guns = s.config.lock().unwrap().game.clone().and_then(|g| Some(scan::run(&g).ok()?.weapons)); }
-        let from = guns.iter().flatten().filter(|w| w.name == weapon).find_map(|w| open(&w.archive).ok().filter(|r| models(r).0));
+        let from = guns.iter().flatten().filter(|w| w.name == weapon).find_map(|w| open(&w.archive).ok().filter(|r| has(r)));
         match &from {
             Some(g) => scene_of(&[(&r, &dir), (g, "")], &weapon, &own),
-            None => { ensure!(models(&r).0, "моделі цієї зброї немає ні в паку, ні в грі. Текстури нижче можна переглянути й так"); scene_of(&[(&r, &dir)], &weapon, &own) }
+            None => { ensure!(has(&r), "моделі цієї зброї немає ні в паку, ні в грі. Текстури нижче можна переглянути й так"); scene_of(&[(&r, &dir)], &weapon, &own) }
         }
     })())
 }
