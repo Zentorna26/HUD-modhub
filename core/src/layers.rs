@@ -54,6 +54,12 @@ impl Bases {
         self.wrote(entry, &now)?;
         Ok(now)
     }
+    /// Те саме, що `get`, але нічого не записує: лише для перегляду.
+    pub fn original(&self, r: &Rpf, entry: &str) -> Result<Vec<u8>> {
+        let now = r.read(r.find(entry)?)?;
+        let mark = fs::read(self.file(entry, "json")).ok().and_then(|b| serde_json::from_slice::<Mark>(&b).ok());
+        Ok(match mark { Some(m) if m.last == sha(&now) => fs::read(self.file(entry, "ytd")).context("немає збереженого оригіналу")?, _ => now })
+    }
     pub fn wrote(&self, entry: &str, data: &[u8]) -> Result<()> {
         Ok(fs::write(self.file(entry, "json"), serde_json::to_vec(&Mark { entry: entry.into(), last: sha(data) })?)?)
     }

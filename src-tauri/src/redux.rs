@@ -42,6 +42,13 @@ fn beside(p: &Path, x: &str) -> PathBuf {
 }
 /// Попередній файл гри на час, поки стоїть редукс.
 fn aside(t: &Path) -> PathBuf { beside(t, ".hudplus-original") }
+/// Якщо файл гри замінено редуксом, показує на збережений файл самої гри.
+pub fn unmasked(archive: &Path) -> PathBuf {
+    let Some(f) = archive.ancestors().find(|p| p.is_file()) else { return archive.into() };
+    let a = aside(f);
+    if !a.is_file() { return archive.into() }
+    match archive.strip_prefix(f) { Ok(x) if !x.as_os_str().is_empty() => a.join(x), _ => a }
+}
 fn lib(app: &AppHandle, r: &Redux) -> Result<PathBuf> { Ok(root(app)?.join(&r.id).join(&r.file)) }
 fn spot(c: &Config, r: &Redux) -> Result<PathBuf> {
     ensure!(!r.target.is_empty(), "оберіть, який файл гри замінює цей редукс");
@@ -550,7 +557,7 @@ pub fn redux_index(app: AppHandle, s: State<App>, id: String) -> Res<Index> {
 }
 
 #[derive(Serialize)]
-pub struct Tex { name: String, width: u32, height: u32, image: String }
+pub struct Tex { pub name: String, pub width: u32, pub height: u32, pub image: String }
 #[tauri::command(async)]
 pub fn redux_textures(app: AppHandle, s: State<App>, id: String, archive: String, entry: String) -> Res<Vec<Tex>> {
     say((|| {

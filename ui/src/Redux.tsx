@@ -48,7 +48,7 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
   const add = () => { const m = made!; setMade(null); void bring([m.path], m.name); };
   // Перетягування працює всюди, крім проєкту: там своє, для текстур.
   const free = useRef(true);
-  free.current = !busy && ['catalog', 'mods', 'reduxes', 'projects', 'settings'].some((p) => p === page) || (!busy && page.startsWith('redux:'));
+  free.current = !busy && ['catalog', 'mods', 'reduxes', 'projects', 'settings'].some((p) => p === page) || (!busy && /^(redux|pack|mod):/.test(page));
   const take = useRef(bring);
   take.current = bring;
   const give = useRef(mod);

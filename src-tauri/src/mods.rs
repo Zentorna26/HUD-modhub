@@ -429,7 +429,7 @@ pub fn project_pack(app: AppHandle, s: State<App>, id: String, draft: Draft, to:
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp)?;
         let own = hudplus::project::files(&p.dir)?;
-        let mut files: Vec<PathBuf> = own.iter().filter(|f| crate::ext(f) == "ytd").cloned().collect();
+        let mut files: Vec<PathBuf> = own.iter().filter(|f| crate::ext(f) != "png").cloned().collect();
         let ytds = crate::ytds(&r, &p.weapon)?;
         for t in &draft.textures {
             if let Some(f) = own.iter().find(|f| crate::ext(f) == "png" && crate::clean(f) == t.to_lowercase()) { files.push(f.clone()); continue }

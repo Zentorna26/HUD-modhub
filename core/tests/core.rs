@@ -448,3 +448,36 @@ fn untidy_archives() {
     assert_eq!(r.read(r.find("w_gun.ytd").unwrap()).unwrap(), ytd("w_gun", 1));
     assert_eq!(r.entries().len(), 3);
 }
+
+#[test]
+fn factory_archives_and_originals() {
+    let g = fake();
+    let d = dir("factory");
+    let inner = g.archive(weapons(), "weapons.rpf");
+    let f = d.join("dlc.rpf");
+    fs::write(&f, g.archive(rpf(&[("weapons.rpf", inner)]), "dlc.rpf")).unwrap();
+    hudplus::keys::set(Keys::raw(&[7; 32], &g.ng, &g.tables));
+    let at = f.join("weapons.rpf");
+    assert!(Rpf::open(&at).unwrap().factory());
+    // Своя заміна відкриває архів, але він лишається стандартним, а оригінал читається зі сховища.
+    let r = Rpf::open(&at).unwrap();
+    let e = r.entries().iter().find(|e| e.path.ends_with(".ytd")).unwrap().path.clone();
+    let (b, was) = (Bases::new(&r, &at), r.read(r.find(&e).unwrap()).unwrap());
+    b.get(&r, &e).unwrap();
+    let mut y = Ytd::parse(&was).unwrap();
+    let t = y.textures[0].name.clone();
+    y.set(&t, &image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 200, 9, 255]))).unwrap();
+    let new = y.pack().unwrap();
+    r.replace("x", &[(e.clone(), new.clone())]).unwrap();
+    b.wrote(&e, &new).unwrap();
+    let r = Rpf::open(&at).unwrap();
+    assert!(!r.encrypted() && r.factory());
+    assert!(r.read(r.find(&e).unwrap()).unwrap() == new && b.original(&r, &e).unwrap() == was);
+    // Архів, який зберегли іншою програмою, стандартним не вважаємо, навіть після змін HUD+.
+    let o = d.join("open.rpf");
+    fs::write(&o, weapons()).unwrap();
+    let r = Rpf::open(&o).unwrap();
+    assert!(!r.factory());
+    r.replace("x", &[(e.clone(), new)]).unwrap();
+    assert!(!Rpf::open(&o).unwrap().factory());
+}

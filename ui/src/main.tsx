@@ -11,6 +11,7 @@ import { api, shortPath, weaponName, type Config, type Project, type Status, typ
 import { Catalog, ModPage, MyMods, PackPage, useInstall } from './Mods';
 import { ProjectScreen } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
+import { bySection, fullName } from './parts';
 import './style.css';
 import { Head, Icon, Logo, Modal, Ticks, useMaximized, WindowButtons } from './ui';
 import { version } from '../../src-tauri/tauri.conf.json';
@@ -152,6 +153,9 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   const [older, setOlder] = useState(false);
   const [w, setW] = useState<Weapon | null>(null);
   const [name, setName] = useState('');
+  const [sec, setSec] = useState('');
+  // Назва, яку підставили самі: її можна міняти разом зі зброєю.
+  const auto = useRef('');
   const scan = useCallback(async (path: string) => {
     setBusy('Шукаємо зброю в архівах гри…'); setErr(''); setW(null); setList([]);
     try { const s = await api.scan(path); setList(s.weapons); setLocked(s.locked); } catch (e) { setErr(String(e)); }
@@ -159,21 +163,25 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   }, []);
   useEffect(() => { void (async () => { const g = config.game ?? (await api.detectGame().catch(() => null)); if (g) await scan(g); })(); }, [config.game, scan]);
   const pick = async () => { const f = await open({ filters: [{ name: 'Архів GTA V', extensions: ['rpf'] }] }); if (f) await scan(f); };
-  const make = async () => { if (!w) return; setBusy('Дістаємо текстури…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
-  const shown = list.filter((x) => x.skin && (older || x.main) && (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
+  const make = async () => { if (!w) return; setBusy('Дістаємо стандартні файли…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
+  const all = bySection(list.filter((x) => x.skin && (older || x.main)), (x) => x.name);
+  const text = q.trim().toLowerCase();
+  // Пошук іде по всіх розділах, а без нього показуємо один.
+  const groups = all.map(([t, l]): [string, Weapon[]] => [t, l.filter((x) => !text || (x.name + fullName(x.name) + x.archive).toLowerCase().includes(text))]).filter(([t, l]) => l.length && (text || t === (sec || all[0][0])));
   return (
-    <Modal title="Новий проєкт" onClose={onClose}>
-      <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Зброя або архів, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
-      <div className="flex-1 min-h-[220px] max-h-[340px] overflow-auto flex flex-col gap-gutter-xs pr-gutter-xs">
-        {busy ? <p className="m-auto text-on-surface-variant">{busy}</p> : shown.map((x) => { const on = x === w; return (
-          <button key={x.name + x.archive} aria-pressed={on} onClick={() => { setW(x); if (!name) setName(`Скін ${weaponName(x.name)}`); }} className={`flex items-center justify-between gap-gutter-md px-gutter-md py-gutter-sm rounded-md border text-left ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg">{weaponName(x.name)}{!x.main && <span className="text-outline font-body"> · старіший</span>}</span><span className="mono text-right">{shortPath(x.archive)}</span></button>); })}
-        {!busy && !shown.length && <p className="m-auto text-center text-on-surface-variant max-w-sm">{list.length ? 'Такої зброї не знайдено.' : 'Виберіть архів .rpf зі зброєю або вкажіть папку гри в налаштуваннях.'}</p>}
+    <Modal title="Яку зброю переробляємо?" onClose={onClose}>
+      <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Пошук, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
+      {!busy && all.length > 1 && !text && <div role="group" aria-label="Розділи" className="flex flex-wrap gap-gutter-xs">{all.map(([t, l], i) => { const on = sec ? sec === t : !i; return <button key={t} aria-pressed={on} onClick={() => setSec(t)} className={`btn px-gutter-md py-1 !rounded-full text-label-sm border ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-outline-variant/60 text-on-surface-variant hover:text-on-surface'}`}>{t} <span className="opacity-70">{l.length}</span></button>; })}</div>}
+      <div className="flex-1 min-h-[220px] max-h-[340px] overflow-auto flex flex-col gap-gutter-sm pr-gutter-xs">
+        {busy ? <p className="m-auto text-on-surface-variant">{busy}</p> : groups.map(([t, l]) => <section key={t} className="flex flex-col gap-gutter-xs">{!!text && <h3 className="mono">{t}</h3>}<div className="grid sm:grid-cols-2 gap-gutter-xs">{l.map((x) => { const on = x === w; return (
+          <button key={x.name + x.archive} aria-pressed={on} title={x.archive} onClick={() => { setW(x); if (auto.current === name) { auto.current = `Скін ${fullName(x.name)}`.slice(0, 60); setName(auto.current); } }} className={`flex flex-col px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-words">{fullName(x.name)}</span>{older && <span className="mono break-words">{x.main ? '' : 'старіший · '}{shortPath(x.archive)}</span>}</button>); })}</div></section>)}
+        {!busy && !groups.length && <p className="m-auto text-center text-on-surface-variant max-w-sm">{list.length ? 'Такої зброї не знайдено.' : 'Виберіть архів .rpf зі зброєю або вкажіть папку гри в налаштуваннях.'}</p>}
       </div>
       {!busy && list.some((x) => !x.main) && <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm text-on-surface-variant"><input type="checkbox" className="check" checked={older} onChange={(e) => setOlder(e.target.checked)} />Показати старіші архіви. Гра зазвичай бере зброю з найновішого, тож потрібні вони рідко.</label>}
       {!!locked && !busy && <p className="text-body-sm text-on-surface-variant">Не вдалося прочитати архівів: {locked}. Якщо вашої зброї немає в списку, один раз збережіть її архів через OpenIV.</p>}
       <label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва проєкту<input className="field" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
       {err && <p role="alert" className="text-error break-words">{err}</p>}
-      <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!w || !name.trim() || !!busy} onClick={make}>Створити</button></div>
+      <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!w || !name.trim() || !!busy} onClick={make}>Відкрити зброю</button></div>
     </Modal>
   );
 }

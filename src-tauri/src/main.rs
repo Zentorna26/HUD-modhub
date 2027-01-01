@@ -5,6 +5,7 @@ mod net;
 mod pack;
 mod redux;
 mod scan;
+mod standard;
 mod update;
 
 use anyhow::{ensure, Context, Result};
@@ -69,6 +70,8 @@ struct App {
     op: Mutex<()>,
     /// Де в грі лежить зброя: щоб не шукати заново для кожного скіна з пака.
     guns: Mutex<Option<Vec<scan::Weapon>>>,
+    /// Файли, які зберіг сам HUD+. Їх не можна прийняти за готовий скін у «Завантаженнях».
+    saved: Mutex<HashMap<PathBuf, SystemTime>>,
 }
 
 type Res<T> = std::result::Result<T, String>;
@@ -118,14 +121,18 @@ fn ext(p: &Path) -> String {
     p.extension().unwrap_or_default().to_string_lossy().to_lowercase()
 }
 /// Точна назва файлу в проєкті, якщо він підходить до цієї зброї.
-fn target(files: &[(String, Ytd)], p: &Path) -> Option<String> {
+fn target(files: &[(String, Ytd)], models: &[String], p: &Path) -> Option<String> {
     let n = clean(p);
     match ext(p).as_str() {
         "png" => files.iter().flat_map(|f| &f.1.textures).find(|t| t.name.eq_ignore_ascii_case(&n)).map(|t| format!("{}.png", t.name)),
         // Windows і браузери часом міняють «+hi» на «_hi».
         "ytd" => files.iter().map(|f| f.0.rsplit('/').next().unwrap()).find(|f| { let f = f.to_lowercase(); f == format!("{n}.ytd") || f.replace('+', "_") == format!("{n}.ytd") }).map(str::to_string),
+        "ydr" => models.iter().find(|m| m.to_lowercase() == format!("{n}.ydr")).cloned(),
         _ => None,
     }
+}
+fn models(r: &Rpf, weapon: &str) -> Vec<String> {
+    r.entries().iter().filter(|e| ext(Path::new(&e.path)) == "ydr" && scan::part(&e.path, weapon)).map(|e| e.name().to_string()).collect()
 }
 
 /// Файл відкритого проєкту CodeWalker. Версію й вміст зафіксовано, сам файл HUD+ не поширює.
@@ -201,9 +208,12 @@ fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, a
         let files = ytds(&r, &weapon)?;
         ensure!(!files.is_empty(), "не знайдено текстур цієї зброї");
         fs::create_dir_all(dir.join("з гри"))?;
-        for (_, y) in &files { save_textures(y, &dir.join("з гри"))? }
-        let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
         let redux = redux::owner(&app, &s.config.lock().unwrap().clone(), &archive);
+        // Скін із редуксу переробляють на основі самого редуксу, решту починаємо зі стандартних файлів.
+        let plain: Vec<Ytd> = if redux.is_some() { vec![] } else { let _g = s.op.lock().unwrap(); standard::files(&app, &s, &weapon).and_then(|k| k.ytds()).unwrap_or_default() };
+        let from: Vec<&Ytd> = if plain.is_empty() { files.iter().map(|f| &f.1).collect() } else { plain.iter().collect() };
+        for y in from { save_textures(y, &dir.join("з гри"))? }
+        let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
         let p = Project { id, name, weapon, archive, dir, auto: true, downloads: true, redux };
         s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
         s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
@@ -231,7 +241,7 @@ fn forget_project(s: State<App>, id: String) -> Res<()> {
 }
 
 #[derive(Serialize)]
-struct Slot { texture: String, width: u32, height: u32, inside: Vec<String>, file: bool }
+struct Slot { texture: String, width: u32, height: u32, inside: Vec<String>, file: bool, /** Ваша версія, зменшена для списку. */ image: Option<String> }
 #[derive(Serialize)]
 struct Change { id: u32, label: String }
 #[derive(Serialize)]
@@ -242,17 +252,23 @@ fn project_view(s: State<App>, id: String) -> Res<View> {
         let p = s.project(&id)?;
         let _g = s.op.lock().unwrap();
         let r = open(&p.archive)?;
-        let have: Vec<String> = project::files(&p.dir)?.iter().map(|f| f.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+        let own = project::files(&p.dir)?;
+        let have: Vec<String> = own.iter().map(|f| f.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
         let mut m: BTreeMap<String, Slot> = BTreeMap::new();
         for (f, y) in ytds(&r, &p.weapon)? {
             for t in &y.textures {
-                let e = m.entry(t.name.to_lowercase()).or_insert_with(|| Slot { texture: t.name.clone(), width: 0, height: 0, inside: vec![], file: have.contains(&format!("{}.png", t.name.to_lowercase())) });
+                let e = m.entry(t.name.to_lowercase()).or_insert_with(|| Slot { texture: t.name.clone(), width: 0, height: 0, inside: vec![], file: have.contains(&format!("{}.png", t.name.to_lowercase())), image: None });
                 if t.width > e.width { (e.width, e.height) = (t.width, t.height) }
                 e.inside.push(f.clone());
             }
         }
+        for x in m.values_mut().filter(|x| x.file) {
+            let f = own.iter().find(|f| ext(f) == "png" && stem(f).eq_ignore_ascii_case(&x.texture));
+            // Файл може саме записуватися: тоді просто без мініатюри.
+            x.image = f.and_then(|f| standard::thumb(image::open(f).ok()?.thumbnail(512, 512).to_rgba8(), &x.texture).ok());
+        }
         let changes = Journal::new(&r.file).records()?.into_iter().map(|c| Change { id: c.id, label: c.label }).collect();
-        Ok(View { slots: m.into_values().collect(), whole: have.into_iter().filter(|f| f.ends_with(".ytd")).collect(), changes })
+        Ok(View { slots: m.into_values().collect(), whole: have.into_iter().filter(|f| !f.ends_with(".png")).collect(), changes })
     })())
 }
 
@@ -356,15 +372,24 @@ fn copy_in(from: &Path, to: &Path) -> Result<()> {
 }
 /// Копіює файли в проєкт. Повертає ті, для яких треба обрати текстуру вручну.
 #[tauri::command(async)]
-fn add_files(s: State<App>, id: String, paths: Vec<PathBuf>, texture: Option<String>) -> Res<Vec<PathBuf>> {
+fn add_files(app: AppHandle, s: State<App>, id: String, paths: Vec<PathBuf>, texture: Option<String>) -> Res<Vec<PathBuf>> {
     say((|| {
         let p = s.project(&id)?;
-        let files = { let _g = s.op.lock().unwrap(); ytds(&open(&p.archive)?, &p.weapon)? };
-        let mut ask = vec![];
+        let (files, models) = { let _g = s.op.lock().unwrap(); let r = open(&p.archive)?; (ytds(&r, &p.weapon)?, models(&r, &p.weapon)) };
+        let (mut ask, mut all) = (vec![], vec![]);
         for f in paths {
-            ensure!(["png", "ytd"].contains(&ext(&f).as_str()), "{}: потрібен PNG або YTD", f.file_name().unwrap_or_default().to_string_lossy());
-            let t = match &texture { Some(t) => Some(format!("{}.png", files.iter().flat_map(|f| &f.1.textures).find(|x| x.name.eq_ignore_ascii_case(t)).context("немає такої текстури")?.name)), None => target(&files, &f) };
-            match t { Some(t) => copy_in(&f, &p.dir.join(t))?, None if ext(&f) == "png" => ask.push(f), None => anyhow::bail!("{}: цей YTD не від обраної зброї", f.file_name().unwrap_or_default().to_string_lossy()) }
+            if !["zip", "hudmod"].contains(&ext(&f).as_str()) { all.push(f); continue }
+            // З архіву беремо лише те, що підходить цій зброї.
+            let inside: Vec<_> = standard::unzip(&f, &app.path().app_cache_dir()?.join("drop"))?.into_iter().filter(|x| target(&files, &models, x).is_some()).collect();
+            ensure!(!inside.is_empty(), "{}: усередині немає файлів для цієї зброї", f.file_name().unwrap_or_default().to_string_lossy());
+            // Стандартні файли, які збирали тим самим HUD+, не є частиною скіна.
+            let same = |x: &Path| fs::read(app.path().app_cache_dir().unwrap_or_default().join("standard").join(&p.weapon).join(x.file_name().unwrap())).ok().is_some_and(|b| fs::read(x).ok() == Some(b));
+            for x in inside { if same(&x) { continue } copy_in(&x, &p.dir.join(target(&files, &models, &x).unwrap()))? }
+        }
+        for f in all {
+            ensure!(["png", "ytd", "ydr"].contains(&ext(&f).as_str()), "{}: потрібен PNG, YTD, YDR або архів із ними", f.file_name().unwrap_or_default().to_string_lossy());
+            let t = match &texture { Some(t) => Some(format!("{}.png", files.iter().flat_map(|f| &f.1.textures).find(|x| x.name.eq_ignore_ascii_case(t)).context("немає такої текстури")?.name)), None => target(&files, &models, &f) };
+            match t { Some(t) => copy_in(&f, &p.dir.join(t))?, None if ext(&f) == "png" => ask.push(f), None => anyhow::bail!("{}: цей файл не від обраної зброї", f.file_name().unwrap_or_default().to_string_lossy()) }
         }
         Ok(ask)
     })())
@@ -413,13 +438,16 @@ fn undo(s: &App, file: &Path, all: bool) -> Result<usize> {
 fn pull_downloads(app: &AppHandle, p: &Project, since: &mut SystemTime) -> Result<()> {
     let from = *since;
     let fresh: Vec<_> = fs::read_dir(app.path().download_dir()?)?.filter_map(|e| Some(e.ok()?.path()))
-        .filter(|f| ["png", "ytd"].contains(&ext(f).as_str()) && clean(f).starts_with(&p.weapon))
+        .filter(|f| ["png", "ytd", "ydr"].contains(&ext(f).as_str()) && clean(f).starts_with(&p.weapon))
         .filter(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > from && t.elapsed().is_ok_and(|e| e > Duration::from_millis(900)))).collect();
     if fresh.is_empty() { return Ok(()) }
-    let files = ytds(&open(&p.archive)?, &p.weapon)?;
+    let r = open(&p.archive)?;
+    let (files, models) = (ytds(&r, &p.weapon)?, models(&r, &p.weapon));
     for f in fresh {
-        *since = (*since).max(f.metadata()?.modified()?);
-        if let Some(t) = target(&files, &f) { copy_in(&f, &p.dir.join(t))? }
+        let t = f.metadata()?.modified()?;
+        *since = (*since).max(t);
+        if app.state::<App>().saved.lock().unwrap().get(&f) == Some(&t) { continue }
+        if let Some(t) = target(&files, &models, &f) { copy_in(&f, &p.dir.join(t))? }
     }
     Ok(())
 }
@@ -555,7 +583,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

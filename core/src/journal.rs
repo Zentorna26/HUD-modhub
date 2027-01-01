@@ -60,6 +60,23 @@ impl Journal {
         v.sort_by_key(|r| r.id);
         Ok(v)
     }
+    /// Байти, які лежали за цим зсувом до першої зміни HUD+. None — HUD+ їх не чіпав.
+    pub fn before(&self, offset: u64, len: u64) -> Result<Option<Vec<u8>>> {
+        for r in self.records()? {
+            let mut at = 0;
+            for u in &r.undo {
+                if u.offset <= offset && offset + len <= u.offset + u.len {
+                    let mut f = File::open(self.bin(r.id))?;
+                    let mut b = vec![0; len as usize];
+                    f.seek(SeekFrom::Start(at + offset - u.offset))?;
+                    f.read_exact(&mut b)?;
+                    return Ok(Some(b));
+                }
+                at += u.len;
+            }
+        }
+        Ok(None)
+    }
     fn save(&self, r: &Record) -> Result<()> {
         let tmp = self.dir.join("record.tmp");
         let mut f = File::create(&tmp)?;

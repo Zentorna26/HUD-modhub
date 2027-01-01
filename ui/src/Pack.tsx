@@ -22,6 +22,7 @@ export function Pack({ p, view, author, cover, onClose, done }: { p: Project; vi
     <Modal title="Зібрати мод" onClose={onClose}>
       <div className="flex flex-col gap-gutter-md overflow-auto pr-gutter-xs">
         {cover && <img src={cover} alt="Обкладинка мода" className="w-full rounded-md border border-outline-variant/40" />}
+        {!cover && <p className="text-body-sm text-warning">Мод буде без обкладинки. Щоб вона з'явилася, закрийте це вікно й перемкніть перегляд на «Мій скін».</p>}
         <div className="grid grid-cols-2 gap-gutter-md">
           <label className={L}>Назва<input className="field" maxLength={80} value={f.name} onChange={set('name')} /></label>
           <label className={L}>Автор<input className="field" maxLength={60} placeholder="Ваш нік" value={f.author} onChange={set('author')} /></label>

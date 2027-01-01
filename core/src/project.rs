@@ -1,27 +1,27 @@
 //! Папка проєкту: PNG з назвою текстури потрапляють у всі .ytd, де така текстура є.
-use crate::{rpf::{Kind, Rpf}, ytd::Ytd};
+use crate::{rpf::{Kind, Rpf}, ydr::Model, ytd::Ytd};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut v: Vec<_> = std::fs::read_dir(dir).with_context(|| format!("не знайдено папку {}", dir.display()))?.filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png") || x.eq_ignore_ascii_case("ytd"))).collect();
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| ["png", "ytd", "ydr"].iter().any(|e| x.eq_ignore_ascii_case(e)))).collect();
     v.sort();
     Ok(v)
 }
 
 /// Готує нові .ytd. Повертає лише ті, що справді відрізняються від архіву.
 pub fn build(rpf: &Rpf, paths: &[PathBuf]) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>)> {
-    ensure!(!paths.is_empty(), "у папці немає PNG чи YTD");
+    ensure!(!paths.is_empty(), "у папці немає PNG, YTD чи YDR");
     let mut raw: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut log = vec![];
     let is = |p: &&PathBuf, x: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
-    for p in paths.iter().filter(|p| is(p, "ytd")) {
+    for p in paths.iter().filter(|p| !is(p, "png")) {
         let n = p.file_name().unwrap().to_string_lossy().into_owned();
-        let e = rpf.find(&n)?;
+        let e = rpf.entries().iter().find(|e| e.name().eq_ignore_ascii_case(&n)).with_context(|| format!("в архіві немає файлу {n}"))?;
         let x = std::fs::read(p)?;
-        Ytd::parse(&x).with_context(|| n.clone())?;
+        if is(&p, "ydr") { Model::parse(&x).with_context(|| n.clone())?; } else { Ytd::parse(&x).with_context(|| n.clone())?; }
         log.push(format!("{n}: весь файл"));
         raw.insert(e.path.clone(), x);
     }

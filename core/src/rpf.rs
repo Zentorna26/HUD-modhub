@@ -183,6 +183,15 @@ impl Rpf {
     pub fn encrypted(&self) -> bool {
         self.levels.iter().any(|l| l.enc != OPEN && l.enc != 0)
     }
+    /// Чи лежить тут те, що видала Rockstar. Її архіви зашифровані, а OpenIV та інші програми
+    /// після першої ж заміни зберігають їх відкритими. Власні зміни HUD+ видно в журналі.
+    pub fn factory(&self) -> bool {
+        let shut = |e: u32| e != OPEN && e != 0;
+        let j = Journal::new(&self.file);
+        let ours = j.records().is_ok_and(|r| !r.is_empty());
+        let first = j.before(12, 4).ok().flatten().map_or(self.levels[0].enc, |b| u32at(&b, 0));
+        shut(first) && (ours || self.levels.iter().all(|l| shut(l.enc)))
+    }
     pub fn entries(&self) -> &[Entry] {
         &self.levels.last().unwrap().entries
     }
