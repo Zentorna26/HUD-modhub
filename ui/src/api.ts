@@ -4,9 +4,11 @@ export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paus
 export type Status = { phase: Phase; text: string; lines: string[] };
 export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean; /** Стан зміниться після виходу з гри. */ wait?: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
-export type Config = { game: string | null; projects: Project[]; builds: Build[]; queue: Job[]; author: string | null };
+export type Config = { game: string | null; projects: Project[]; builds: Build[]; packs: OwnPack[]; queue: Job[]; author: string | null };
 /** Власний редукс: частини «mod:id» та «project:id» по порядку, нижча лежить поверх. */
 export type Build = { id: string; name: string; parts: string[] };
+/** Власний пак у «Моїх модах». */
+export type OwnPack = { id: string; info: PackInfo; mods: string[] };
 /** Дія, яка чекає на вихід із гри. */
 export type Job = { kind: 'mod' | 'project'; id: string; action: 'on' | 'top' | 'off' | 'remove'; name: string };
 export type Needs = { add: { archive: string; entry: string; why: string }[]; absent: string[] };
@@ -82,6 +84,8 @@ export const api = {
   needs: (id: string, files: [string, string][]) => invoke<Needs>('redux_needs', { id, files }),
   clearQueue: () => invoke<void>('queue_clear', { kind: null, id: null }),
   rename: (id: string, name: string) => invoke<void>('project_rename', { id, name }),
+  savePack: (id: string | null, info: PackInfo, mods: string[], projects: string[]) => invoke<OwnPack>('pack_save', { id, info, mods, projects }),
+  forgetPack: (id: string) => invoke<void>('pack_forget', { id }),
   forgetBuild: (id: string) => invoke<void>('build_forget', { id }),
   toggleMod: (id: string, on: boolean) => invoke<void>('mod_toggle', { id, on }),
   removeMod: (id: string) => invoke<void>('mod_remove', { id }),

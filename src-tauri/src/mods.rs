@@ -630,3 +630,34 @@ pub fn project_mod(app: AppHandle, s: State<App>, id: String) -> Res<bool> {
     if live { mod_install(app, s, None, Some(to), Some("keep".into()))?; }
     Ok(had)
 }
+/// Власний пак: список модів із «Моїх модів» та опис. Файл .hudpack збирається з нього, коли його завантажують.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Own { pub id: String, pub info: pack::Info, pub mods: Vec<String> }
+/// Створює або змінює пак. Скіни з проєктів спершу лягають у «Мої моди».
+#[tauri::command(async)]
+pub fn pack_save(app: AppHandle, s: State<App>, id: Option<String>, info: pack::Info, mods: Vec<String>, projects: Vec<String>) -> Res<Own> {
+    say(info.check())?;
+    let same = s.config.lock().unwrap().packs.iter().any(|p| p.info.name == info.name && Some(&p.id) != id.as_ref());
+    if same { return Err(format!("пак «{}» уже є. Оберіть іншу назву", info.name)) }
+    let mut all = mods;
+    for p in &projects {
+        project_mod(app.clone(), app.state(), p.clone())?;
+        let c = s.config.lock().unwrap();
+        if let Some(p) = c.projects.iter().find(|x| x.id == *p) { all.push(identity(&c, p).id) }
+    }
+    say((|| {
+        let have: BTreeSet<String> = s.config.lock().unwrap().mods.iter().map(|m| m.manifest.id.clone()).collect();
+        let mut seen = BTreeSet::new();
+        all.retain(|i| have.contains(i) && seen.insert(i.clone()));
+        ensure!(!all.is_empty(), "виберіть хоча б один скін");
+        s.edit(|c| {
+            c.author = Some(info.author.clone());
+            let p = Own { id: id.clone().unwrap_or_else(|| format!("{:x}", crate::now())), info, mods: all };
+            match c.packs.iter_mut().find(|x| x.id == p.id) { Some(x) => *x = p.clone(), None => { ensure!(id.is_none(), "пак не знайдено"); c.packs.push(p.clone()) } }
+            Ok(p)
+        })
+    })())
+}
+/// Прибирає лише пак: моди з нього лишаються.
+#[tauri::command(async)]
+pub fn pack_forget(s: State<App>, id: String) -> Res<()> { say(s.edit(|c| { c.packs.retain(|p| p.id != id); Ok(()) })) }

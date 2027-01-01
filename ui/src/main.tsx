@@ -111,7 +111,7 @@ function App() {
         </header>
         {page === 'catalog' ? <Catalog items={items} packs={cat.packs} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} openPack={(n) => setPage('pack:' + n)} retry={refresh} />
           : pack ? <PackPage name={pack} info={cat.packs.find((p) => p.name === pack)} items={items.filter((m) => m.pack === pack)} inst={inst} running={running} open={openMod} back={back} />
-          : page === 'mods' ? <MyMods projects={config.projects} author={config.author ?? ''} mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
+          : page === 'mods' ? <MyMods packs={config.packs} reload={reload} projects={config.projects} author={config.author ?? ''} mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
           : build ? <BuildScreen key={build.id} b={build} back={back} config={config} mods={mods} catalog={cat.items} running={running} say={say} changed={() => { reload(); refresh(); }} open={setPage} reduxes={() => setPage('reduxes')} gone={() => setTrail(['projects'])} />
           : curRed ? <ReduxScreen key={curRed.id} col={col} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
@@ -147,7 +147,7 @@ function Projects({ config, status, go, make, reload, say, mods, catalog, toMods
         <div className="flex flex-wrap gap-gutter-sm">{!!config.projects.length && <button className="btn-2" onClick={() => setPack(true)}><Icon n="box" />Зібрати пак</button>}<button className="btn-2" onClick={() => setFresh(true)}><Icon n="layers" />Новий редукс</button>{!!config.projects.length && <button className="btn-1" onClick={make}><Icon n="add" />Новий скін</button>}</div></section>
       {!!config.builds.length && <section className="flex flex-col gap-gutter-md"><h2 className="font-headline text-headline-md">Мої редукси</h2><div className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.builds.map((b) => <BuildCard key={b.id} b={b} mods={mods} catalog={catalog} projects={config.projects} go={() => go('build:' + b.id)} />)}</div></section>}
       {!!config.builds.length && !!config.projects.length && <h2 className="font-headline text-headline-md">Мої скіни</h2>}
-      {pack && <Bundle mods={mods} projects={config.projects} author={config.author ?? ''} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); }} />}
+      {pack && <Bundle mods={mods} projects={config.projects} author={config.author ?? ''} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); reload(); go('mods'); }} />}
       {fresh && <NewBuild say={say} onClose={() => setFresh(false)} done={(b) => { setFresh(false); reload(); go('build:' + b.id); }} />}
       {config.projects.length ? (
         <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.projects.map((p) => { const s = status[p.id]; return (
