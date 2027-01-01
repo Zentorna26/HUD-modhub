@@ -1,10 +1,12 @@
 //! Читання зашифрованого змісту архівів GTA V Legacy.
-//! Ключів у програмі немає: вона знаходить їх за контрольними сумами у файлі GTA5.exe з гри користувача.
+//! Ключів у програмі немає. AES-ключ HUD+ знаходить за контрольною сумою у файлі GTA5.exe користувача.
+//! Решту сучасний GTA5.exe ховає, тому беремо magic.dat з відкритого проєкту CodeWalker: він закодований
+//! тим самим AES-ключем, тож без власної копії гри марний.
 //! Запущену гру та її пам'ять не чіпаємо.
 use aes::{cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit}, Aes256};
 use anyhow::{ensure, Context, Result};
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex, RwLock};
 
@@ -40,33 +42,63 @@ fn words(b: &[u8]) -> Vec<u32> {
     b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
 }
 
-/// Шукає в `data` шматки довжиною `len` з потрібними сумами.
-fn search(data: &[u8], hashes: &[[u8; 20]], len: usize, step: usize) -> Vec<Option<Vec<u8>>> {
-    let want: HashMap<[u8; 20], usize> = hashes.iter().enumerate().map(|(i, h)| (*h, i)).collect();
-    let out = Mutex::new(vec![None; hashes.len()]);
-    let (found, next) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    const CHUNK: usize = 1 << 16;
+fn decrypt_aes(key: &[u8; 32], b: &mut [u8]) {
+    let c = Aes256::new(GenericArray::from_slice(key));
+    for x in b.chunks_exact_mut(16) { c.decrypt_block(GenericArray::from_mut_slice(x)) }
+}
+
+/// Шукає 32 байти з потрібною сумою.
+#[doc(hidden)]
+pub fn find(data: &[u8], want: &[u8; 20]) -> Option<[u8; 32]> {
+    const CHUNK: usize = 1 << 18;
+    let (next, out) = (AtomicUsize::new(0), Mutex::new(None));
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
             s.spawn(|| loop {
                 let a = next.fetch_add(CHUNK, Ordering::Relaxed);
-                if a + len > data.len() || found.load(Ordering::Relaxed) == want.len() { break }
-                let mut i = a;
-                while i < a + CHUNK && i + len <= data.len() {
-                    let w = &data[i..i + len];
-                    // Ключі випадкові, тож порожні ділянки файлу пропускаємо.
-                    if w[..8] != [0; 8] && w[..8] != [0xCC; 8] {
-                        if let Some(k) = want.get(&sha(w)) {
-                            let mut o = out.lock().unwrap();
-                            if o[*k].is_none() { o[*k] = Some(w.to_vec()); found.fetch_add(1, Ordering::Relaxed); }
-                        }
-                    }
-                    i += step;
+                if a + 32 > data.len() || out.lock().unwrap().is_some() { break }
+                for w in data[a..data.len().min(a + CHUNK + 31)].windows(32) {
+                    // Ключ випадковий, тож порожні ділянки файлу пропускаємо.
+                    if w[..8] != [0; 8] && w[..8] != [0xCC; 8] && &sha(w) == want { *out.lock().unwrap() = Some(w.try_into().unwrap()); }
                 }
             });
         }
     });
     out.into_inner().unwrap()
+}
+
+/// Генератор System.Random із .NET: ним CodeWalker маскує magic.dat.
+struct NetRandom { a: [i32; 56], i: usize, j: usize }
+impl NetRandom {
+    fn new(seed: i32) -> Self {
+        let mut a = [0i32; 56];
+        let mut mj = 161_803_398i32.wrapping_sub(if seed == i32::MIN { i32::MAX } else { seed.abs() });
+        a[55] = mj;
+        let mut mk = 1i32;
+        for i in 1..55 {
+            let k = 21 * i % 55;
+            a[k] = mk;
+            mk = mj.wrapping_sub(mk);
+            if mk < 0 { mk = mk.wrapping_add(i32::MAX) }
+            mj = a[k];
+        }
+        for _ in 0..4 {
+            for i in 1..56 {
+                a[i] = a[i].wrapping_sub(a[1 + (i + 30) % 55]);
+                if a[i] < 0 { a[i] = a[i].wrapping_add(i32::MAX) }
+            }
+        }
+        Self { a, i: 0, j: 21 }
+    }
+    fn byte(&mut self) -> u8 {
+        self.i = if self.i >= 55 { 1 } else { self.i + 1 };
+        self.j = if self.j >= 55 { 1 } else { self.j + 1 };
+        let mut r = self.a[self.i].wrapping_sub(self.a[self.j]);
+        if r == i32::MAX { r -= 1 }
+        if r < 0 { r = r.wrapping_add(i32::MAX) }
+        self.a[self.i] = r;
+        r as u8
+    }
 }
 
 impl Keys {
@@ -84,31 +116,28 @@ impl Keys {
     pub fn raw(aes: &[u8], ng: &[u8], tables: &[u8]) -> Self {
         Self { aes: aes.try_into().unwrap(), ng: words(ng), tables: words(tables) }
     }
-    /// Знаходить ключі у GTA5.exe. Повертає їх у вигляді для `from_bytes`.
-    pub fn extract(exe: &Path) -> Result<Vec<u8>> {
+    /// Знаходить AES-ключ у GTA5.exe.
+    pub fn aes_from_exe(exe: &Path) -> Result<[u8; 32]> {
         let data = std::fs::read(exe).with_context(|| format!("не вдалося прочитати {}", exe.display()))?;
-        Self::find(&data, &AES_HASH, &KEY_HASHES, &TABLE_HASHES).context("у цій версії GTA5.exe не знайдено ключів архівів")
+        find(&data, &AES_HASH).context("у цій версії GTA5.exe не знайдено ключа архівів")
     }
-    #[doc(hidden)]
-    pub fn find(data: &[u8], aes: &[u8; 20], keys: &[[u8; 20]], tables: &[[u8; 20]]) -> Option<Vec<u8>> {
-        let all = |h: &[[u8; 20]], len: usize| -> Option<Vec<u8>> {
-            // Спершу швидко за вирівняними адресами, потім повільно за всіма.
-            for step in [8, 1] {
-                let v = search(data, h, len, step);
-                if v.iter().all(Option::is_some) { return Some(v.into_iter().flatten().flatten().collect()) }
-            }
-            None
-        };
-        // AES-ключ короткий: якщо немає його, то немає й решти.
-        let mut out = all(&[*aes], 32)?;
-        out.extend(all(keys, KEY)?);
-        out.extend(all(tables, TABLE)?);
-        Some(out)
+    /// Розкодовує magic.dat ключем із гри. Повертає дані для `from_bytes`, уже перевірені за сумами.
+    pub fn unlock(aes: &[u8; 32], magic: &[u8]) -> Result<Vec<u8>> {
+        let mut seed = 0u32;
+        for b in aes { seed = seed.wrapping_add(*b as u32); seed = seed.wrapping_add(seed << 10); seed ^= seed >> 6; }
+        seed = seed.wrapping_add(seed << 3); seed ^= seed >> 11; seed = seed.wrapping_add(seed << 15);
+        let mut rnd = NetRandom::new(seed as i32);
+        let mut b = magic.to_vec();
+        for _ in 0..4 { for x in &mut b { *x = x.wrapping_sub(rnd.byte()) } }
+        decrypt_aes(aes, &mut b);
+        let mut out = aes.to_vec();
+        flate2::read::DeflateDecoder::new(&b[..]).take((SIZE - 32) as u64).read_to_end(&mut out).context("не вдалося розкодувати ключі")?;
+        Self::from_bytes(&out)?;
+        Ok(out)
     }
 
     pub(crate) fn aes(&self, b: &mut [u8]) {
-        let c = Aes256::new(GenericArray::from_slice(&self.aes));
-        for x in b.chunks_exact_mut(16) { c.decrypt_block(GenericArray::from_mut_slice(x)) }
+        decrypt_aes(&self.aes, b)
     }
     /// Ключ залежить від назви та розміру архіву.
     pub(crate) fn ng(&self, b: &mut [u8], name: &str, len: u32) {

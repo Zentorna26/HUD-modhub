@@ -55,7 +55,7 @@ struct App {
     status: Mutex<HashMap<String, Status>>,
     seen: Mutex<HashMap<String, HashMap<PathBuf, SystemTime>>>,
     update: Mutex<update::Progress>,
-    /// "" | search | ready | missing
+    /// "" | search | ready | offline | missing
     keys: Mutex<&'static str>,
     key_work: Mutex<()>,
     /// Одночасно архів змінює лише одна операція.
@@ -116,13 +116,18 @@ fn target(files: &[(String, Ytd)], p: &Path) -> Option<String> {
     }
 }
 
-/// Читає ключі архівів із GTA5.exe один раз, далі бере їх зі свого файлу на цьому ж комп'ютері.
+/// Файл відкритого проєкту CodeWalker. Версію й вміст зафіксовано, сам файл HUD+ не поширює.
+const MAGIC_URL: &str = "https://raw.githubusercontent.com/dexyfex/CodeWalker/485d56bec00262ed7fa472261cce7bbc6202b96e/CodeWalker.Core/Resources/magic.dat";
+const MAGIC_SHA256: &str = "dc35981f822e892ced3aa81d31e7a96927d573ee28f67417592b5afeaf330832";
+
+/// Готує ключі архівів один раз, далі бере їх зі свого файлу на цьому ж комп'ютері.
 pub(crate) fn load_keys(app: &AppHandle) {
     let s = app.state::<App>();
     let _g = s.key_work.lock().unwrap();
     if keys::ready() { return }
     let Some(exe) = s.config.lock().unwrap().game.as_ref().map(|g| g.join("GTA5.exe")) else { return };
     let show = |x: &'static str| { *s.keys.lock().unwrap() = x; let _ = app.emit("keys", x); };
+    let offline = std::cell::Cell::new(false);
     let go = || -> Result<()> {
         #[cfg(debug_or_test_keys)]
         {
@@ -133,19 +138,20 @@ pub(crate) fn load_keys(app: &AppHandle) {
         #[allow(unreachable_code)]
         let dir = app.path().app_local_data_dir()?;
         fs::create_dir_all(&dir)?;
-        let (file, miss) = (dir.join("archive-keys.bin"), dir.join("archive-keys-missing.txt"));
+        let file = dir.join("archive-keys.bin");
+        // Слід версії 0.3.0, яка шукала всі ключі лише в GTA5.exe.
+        let _ = fs::remove_file(dir.join("archive-keys-missing.txt"));
         if let Some(k) = fs::read(&file).ok().and_then(|b| keys::Keys::from_bytes(&b).ok()) { keys::set(k); return Ok(()) }
-        let m = fs::metadata(&exe)?;
-        // Якщо в цьому самому файлі ключів уже не знайшли, не шукаємо щоразу.
-        let stamp = format!("{} {:?}", m.len(), m.modified()?);
-        ensure!(!fs::read_to_string(&miss).is_ok_and(|t| t == stamp), "ключів немає");
         show("search");
-        match keys::Keys::extract(&exe) {
-            Ok(b) => { keys::set(keys::Keys::from_bytes(&b)?); let _ = fs::write(&file, b); Ok(()) }
-            Err(e) => { let _ = fs::write(&miss, stamp); Err(e) }
-        }
+        let aes = keys::Keys::aes_from_exe(&exe)?;
+        let magic = net::bytes(MAGIC_URL, 1 << 20).ok().filter(|b| net::hash(b) == MAGIC_SHA256);
+        offline.set(magic.is_none());
+        let b = keys::Keys::unlock(&aes, &magic.context("не вдалося завантажити дані CodeWalker")?)?;
+        keys::set(keys::Keys::from_bytes(&b)?);
+        let _ = fs::write(&file, b);
+        Ok(())
     };
-    show(if go().is_ok() { "ready" } else { "missing" });
+    show(if go().is_ok() { "ready" } else if offline.get() { "offline" } else { "missing" });
 }
 
 #[derive(Serialize)]

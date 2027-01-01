@@ -319,22 +319,15 @@ fn encrypted_archives() {
 }
 
 #[test]
-fn keys_found_by_hash() {
-    let k = fake();
+fn key_found_by_hash() {
     let h = |b: &[u8]| -> [u8; 20] { use sha1::Digest; sha1::Sha1::digest(b).into() };
-    let aes = [9u8; 32].map(|x| x ^ 0x5A);
-    let kh: Vec<_> = k.ng.chunks(272).map(h).collect();
-    let th: Vec<_> = k.tables.chunks(1024).map(h).collect();
-    for shift in [0, 3] {
-        let mut exe = vec![0u8; 300_000 + shift];
-        exe.extend(aes);
-        exe.extend(vec![0xCC; 4000]);
-        // Таблиці в іншому порядку та з проміжками.
-        for c in k.tables.chunks(1024).rev() { exe.extend(c); exe.extend([1; 8]) }
-        for c in k.ng.chunks(272) { exe.extend(c) }
-        let got = Keys::find(&exe, &h(&aes), &kh, &th).unwrap();
-        assert!(got[32..32 + k.ng.len()] == k.ng[..] && got[32 + k.ng.len()..] == k.tables[..]);
+    let key: [u8; 32] = std::array::from_fn(|i| (i * 37 + 11) as u8);
+    for at in [0, 3, (1 << 18) - 7, 600_001] {
+        let mut exe = vec![0xCC; 900_000];
+        exe[at..at + 32].copy_from_slice(&key);
+        assert_eq!(hudplus::keys::find(&exe, &h(&key)), Some(key));
     }
-    assert!(Keys::find(&vec![1; 100_000], &h(&aes), &kh, &th).is_none());
+    assert!(hudplus::keys::find(&[1; 100_000], &h(&key)).is_none());
     assert!(Keys::from_bytes(&vec![0; hudplus::keys::SIZE]).is_err());
+    assert!(Keys::unlock(&key, &[5; 4096]).is_err());
 }
