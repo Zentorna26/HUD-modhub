@@ -6,6 +6,7 @@ mod net;
 mod pack;
 mod redux;
 mod scan;
+mod section;
 mod standard;
 mod update;
 
@@ -57,6 +58,8 @@ struct Config {
     /// До 0.9.0 призупинений проєкт міг лишатися в грі. Один раз звіряємо це з файлами.
     switches: bool,
     reduxes: Vec<redux::Redux>,
+    /// Власні редукси, зібрані з частин.
+    builds: Vec<section::Build>,
 }
 #[derive(Serialize, Clone, Default)]
 struct Status {
@@ -470,26 +473,36 @@ fn rollback(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<usize> 
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
         let _g = s.op.lock().unwrap();
         let file = open(&p.archive)?.file;
-        let n = undo(&s, &file, all)?;
+        let n = undo(&app, &s, &file, all)?;
         s.set(&app, &id, "paused", if all { "Файли гри повернуто" } else { "Останню зміну скасовано" }, vec![]);
         Ok(n)
     })())
 }
 
 /// Скасовує останню зміну файлу або всі.
-fn undo(s: &App, file: &Path, all: bool) -> Result<usize> {
+fn undo(app: &AppHandle, s: &App, file: &Path, all: bool) -> Result<usize> {
     let j = Journal::new(file);
     let last = j.records()?.pop();
     if !all && last.as_ref().is_some_and(|r| redux::by_mod(&r.label)) { anyhow::bail!("останню зміну зробив мод. Вимкніть його у «Моїх модах» або поверніть усе") }
     let here = |a: &Path| a.starts_with(file);
+    let before = s.config.lock().unwrap().clone();
+    let hit: BTreeSet<String> = before.mods.iter().filter(|x| mods::reach(&before, x).iter().any(|a| here(a))).map(|m| m.manifest.id.clone()).collect();
     s.edit(|c| {
         c.projects.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.auto = false);
-        if all { c.mods.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.enabled = false) }
+        if all { c.mods.iter_mut().filter(|x| hit.contains(&x.manifest.id)).for_each(|x| x.enabled = false) }
         Ok(())
     })?;
     let mut n = 0;
     while j.rollback_last()?.is_some() { n += 1; if !all { break } }
-    if all { layers::forget(file); return Ok(n) }
+    if all {
+        layers::forget(file);
+        // Розділ редуксу міг міняти ще й інші файли гри: прибираємо його і звідти.
+        let c = s.config.lock().unwrap().clone();
+        for m in before.mods.iter().filter(|m| m.enabled && hit.contains(&m.manifest.id)) {
+            for (a, f) in mods::spread(app, &before, m).unwrap_or_default().into_iter().filter(|(a, _)| !here(a)) { if Rpf::open(&a).is_ok() { mods::rebuild(app, &c, &a, &f, &m.manifest.name)? } }
+        }
+        return Ok(n);
+    }
     if let Some(l) = last { layers::undo(file, l.id)? }
     // Основи ведуться окремо для кожного вкладеного архіву.
     let top = open(file)?;
@@ -658,7 +671,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, section::redux_section, section::build_save, section::build_forget, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

@@ -4,10 +4,13 @@ export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paus
 export type Status = { phase: Phase; text: string; lines: string[] };
 export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
-export type Config = { game: string | null; projects: Project[]; author: string | null };
-export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; pack?: string; files: Record<string, string> };
+export type Config = { game: string | null; projects: Project[]; builds: Build[]; author: string | null };
+/** Власний редукс: частини «mod:id» та «project:id» по порядку, нижча лежить поверх. */
+export type Build = { id: string; name: string; parts: string[] };
+export type Section = { path: string; files: number; same: number; absent: number; skipped: number };
+export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; pack?: string; /** Розділ редуксу: куди лягає кожен файл. */ places?: Record<string, string>; files: Record<string, string> };
 export type PackInfo = { name: string; author: string; version: string; description: string };
-export type Many = { done: number; failed: string[] };
+export type Many = { done: number; failed: string[]; ids: string[] };
 export type Draft = { name: string; author: string; version: string; category: string; description: string; textures: string[]; cover: string | null };
 export type Weapon = { name: string; archive: string; main: boolean; skin: boolean };
 export type Keys = '' | 'search' | 'ready' | 'offline' | 'missing';
@@ -64,8 +67,11 @@ export const api = {
   reduxScene: (id: string, archive: string, dir: string, weapon: string, extra: [string, string][]) => invoke<Scene>('redux_scene', { id, archive, dir, weapon, extra }),
   reduxMod: (id: string, archive: string, dir: string, weapon: string, title: string, cover: string | null) => invoke<string>('redux_mod', { id, archive, dir, weapon, title, cover }),
   put: (items: { id?: string; path?: string }[], on: boolean) => invoke<Many>('mods_put', { items: items.map((i) => ({ id: i.id ?? null, path: i.path ?? null })), on }),
-  setMods: (ids: string[], action: 'on' | 'off' | 'remove') => invoke<Many>('mods_set', { ids, action }),
-  packMods: (ids: string[], info: PackInfo, to: string) => invoke<number>('mods_pack', { ids, info, to }),
+  setMods: (ids: string[], action: 'on' | 'top' | 'off' | 'remove') => invoke<Many>('mods_set', { ids, action }),
+  packMods: (ids: string[], info: PackInfo, to: string, projects: string[] = []) => invoke<number>('mods_pack', { ids, projects, info, to }),
+  section: (id: string, title: string, files: [string, string][]) => invoke<Section>('redux_section', { id, title, files }),
+  saveBuild: (b: { id?: string; name: string; parts: string[] }) => invoke<Build>('build_save', { id: b.id ?? null, name: b.name, parts: b.parts }),
+  forgetBuild: (id: string) => invoke<void>('build_forget', { id }),
   toggleMod: (id: string, on: boolean) => invoke<void>('mod_toggle', { id, on }),
   removeMod: (id: string) => invoke<void>('mod_remove', { id }),
   modScene: (id: string) => invoke<Scene>('mod_scene', { id }),

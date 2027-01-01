@@ -2,7 +2,7 @@
 use crate::{open, pack::{self, Manifest}, net, say, scan, scene_of, Config, Res, Scene, App};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use hudplus::{game_running, journal::Journal, layers, rpf::Rpf};
+use hudplus::{game_running, journal::Journal, layers::{self, File}, rpf::Rpf};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -133,33 +133,85 @@ fn locate(c: &Config, m: &Manifest, files: &[PathBuf], guns: &mut Option<Vec<sca
     bail!("не знайшли в грі зброю з цього мода")
 }
 
-pub fn files(app: &AppHandle, id: &str) -> Result<Vec<PathBuf>> { pack::contents(&root(app)?.join(id)) }
+/// Моделі й текстури скіна. Розділ редуксу їх не має.
+pub fn files(app: &AppHandle, id: &str) -> Result<Vec<PathBuf>> {
+    let d = root(app)?.join(id);
+    if d.join("manifest.json").is_file() && serde_json::from_slice::<Manifest>(&fs::read(d.join("manifest.json"))?).is_ok_and(|m| !m.places.is_empty()) { return Ok(vec![]) }
+    pack::contents(&d)
+}
+/// Які архіви міняє мод.
+pub fn reach(c: &Config, m: &Installed) -> BTreeSet<PathBuf> {
+    if m.manifest.places.is_empty() { return if m.archive.as_os_str().is_empty() { BTreeSet::new() } else { [m.archive.clone()].into() } }
+    let Some(g) = &c.game else { return BTreeSet::new() };
+    m.manifest.places.values().filter_map(|p| Some(pack::Spot::parse(p)?.path(g))).collect()
+}
+/// Архів → файли, які туди лягають.
+pub type Todo = BTreeMap<PathBuf, Vec<File>>;
+fn spread_at(app: &AppHandle, c: &Config, dir: &Path, m: &Installed) -> Result<Todo> {
+    if m.manifest.places.is_empty() {
+        if m.archive.as_os_str().is_empty() { return Ok(Todo::new()) }
+        return Ok([(m.archive.clone(), crate::glow::bake(app, pack::contents(dir)?, &m.glow)?.into_iter().map(File::from).collect())].into());
+    }
+    let game = c.game.as_ref().context("спершу вкажіть папку гри в налаштуваннях")?;
+    let mut out = Todo::new();
+    for (n, p) in &m.manifest.places {
+        let s = pack::Spot::parse(p).context("неправильне місце файлу")?;
+        out.entry(s.path(game)).or_default().push(File { path: dir.join(n), entry: Some(s.entry) });
+    }
+    Ok(out)
+}
+pub fn spread(app: &AppHandle, c: &Config, m: &Installed) -> Result<Todo> { spread_at(app, c, &root(app)?.join(&m.manifest.id), m) }
 /// Шари архіву: увімкнені моди по порядку, а поверх них власні проєкти користувача.
-pub fn stack(app: &AppHandle, c: &Config, archive: &Path) -> Result<Vec<Vec<PathBuf>>> {
-    let dir = root(app)?;
+pub fn stack(app: &AppHandle, c: &Config, archive: &Path) -> Result<Vec<Vec<File>>> {
     let mut all = vec![];
-    for m in c.mods.iter().filter(|m| m.enabled && m.archive == archive) { all.push(crate::glow::bake(app, pack::contents(&dir.join(&m.manifest.id))?, &m.glow)?) }
+    for m in c.mods.iter().filter(|m| m.enabled && reach(c, m).contains(archive)) { all.extend(spread(app, c, m)?.remove(archive)) }
     let mut own: Vec<_> = c.projects.iter().filter(|p| p.auto && p.archive == archive).collect();
     own.sort_by_key(|p| p.top);
-    for p in own { all.push(crate::glow::bake(app, hudplus::project::files(&p.dir).unwrap_or_default(), &p.glow)?) }
+    for p in own { all.push(crate::glow::bake(app, hudplus::project::files(&p.dir).unwrap_or_default(), &p.glow)?.into_iter().map(File::from).collect()) }
     Ok(all)
 }
 /// Що зміниться в архіві з таким списком модів. `extra`: файли, які щойно вимкнули або прибрали.
-pub fn plan(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>> {
+pub fn plan<F: Clone + Into<File>>(app: &AppHandle, c: &Config, archive: &Path, extra: &[F]) -> Result<Vec<(String, Vec<u8>)>> {
     let r = open(archive)?;
     let entries: BTreeSet<String> = layers::targets(&r, extra)?.into_keys().collect();
     layers::compose(&r, &layers::Bases::new(&r, archive), &entries, &stack(app, c, archive)?)
 }
 /// Перераховує архів після зміни списку модів.
-pub fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], label: &str) -> Result<()> {
+pub fn rebuild<F: Clone + Into<File>>(app: &AppHandle, c: &Config, archive: &Path, extra: &[F], label: &str) -> Result<()> {
     let items = plan(app, c, archive, extra)?;
     if items.is_empty() { return Ok(()) }
     let r = open(archive)?;
+    // Нові дані дописуються в архів, а старі лишаються в бекапі.
+    crate::redux::room(r.file.parent().unwrap(), 2 * items.iter().map(|i| i.1.len() as u64).sum::<u64>())?;
     r.replace(&format!("{MARK}{label}"), &items)?;
     let base = layers::Bases::new(&r, archive);
     for (n, x) in &items { base.wrote(n, x)? }
     Ok(())
 }
+/// Переписує всі зачеплені архіви або жодного. `back`: список модів, до якого повертаємося після помилки.
+fn push(app: &AppHandle, next: &Config, back: &Config, todo: &Todo, label: &str, restore: impl FnOnce()) -> Result<()> {
+    for (i, (a, f)) in todo.iter().enumerate() {
+        if let Err(e) = rebuild(app, next, a, f, label) {
+            restore();
+            for (a, f) in todo.iter().take(i) { let _ = rebuild(app, back, a, f, "повернуто після помилки"); }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+/// Лишає тільки архіви, які в цій грі є. Повертає ще й назви файлів, для яких місця не знайшлося.
+fn able(todo: Todo) -> Result<(Todo, Vec<String>)> {
+    let (mut ok, mut lost) = (Todo::new(), vec![]);
+    for (a, f) in todo {
+        let have: Option<BTreeSet<String>> = Rpf::open(&a).ok().map(|r| r.entries().iter().map(|e| e.path.to_lowercase()).collect());
+        let (yes, no): (Vec<File>, Vec<File>) = f.into_iter().partition(|f| have.as_ref().is_some_and(|h| f.entry.as_ref().map_or(true, |e| h.contains(&e.to_lowercase()))));
+        lost.extend(no.iter().map(|f| f.entry.as_deref().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string()));
+        if !yes.is_empty() { ok.insert(a, yes); }
+    }
+    ensure!(!ok.is_empty(), "у вашій грі немає файлів, які міняє цей мод");
+    Ok((ok, lost))
+}
+fn merge(a: &mut Todo, b: Todo) { for (k, v) in b { a.entry(k).or_default().extend(v) } }
 
 #[derive(Serialize)]
 pub struct Outcome { name: String, conflicts: Vec<String>, /** Файли мода, яких немає в архіві гри. */ missing: Vec<String> }
@@ -170,50 +222,49 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
         let _g = s.op.lock().unwrap();
         let (m, staged) = stage(&app, id.as_deref(), path.as_deref())?;
-        let files = pack::contents(&staged)?;
         let cfg = s.config.lock().unwrap().clone();
         crate::load_keys(&app);
-        let archive = locate(&cfg, &m, &files, &mut None)?;
-        let r = open(&archive)?;
-        let mine = layers::targets(&r, &files)?;
-        let dir = root(&app)?;
-        let touches = |x: &Installed| -> bool { pack::contents(&dir.join(&x.manifest.id)).and_then(|f| layers::targets(&r, &f)).is_ok_and(|t| t.iter().any(|(e, n)| mine.get(e).is_some_and(|k| !k.is_disjoint(n)))) };
-        let rivals: Vec<usize> = cfg.mods.iter().enumerate().filter(|(_, x)| x.enabled && x.manifest.id != m.id && x.archive == archive && touches(x)).map(|(i, _)| i).collect();
+        let prev = cfg.mods.iter().position(|x| x.manifest.id == m.id);
+        let mut new = Installed { archive: if m.places.is_empty() { locate(&cfg, &m, &pack::contents(&staged)?, &mut None)? } else { PathBuf::new() }, manifest: m.clone(), enabled: true, glow: prev.map(|i| cfg.mods[i].glow.clone()).unwrap_or_default() };
+        let mut mine = spread_at(&app, &cfg, &staged, &new)?;
+        let mut missing = vec![];
+        if !m.places.is_empty() { (mine, missing) = able(mine)?; }
+        let mut hits: BTreeMap<PathBuf, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+        for (a, f) in &mine { hits.insert(a.clone(), layers::targets(&open(a)?, f)?); }
+        if m.places.is_empty() {
+            let have: Vec<String> = hits.values().flat_map(|h| h.keys()).map(|e| e.rsplit('/').next().unwrap().to_lowercase()).collect();
+            missing = pack::contents(&staged)?.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).filter(|f| !f.ends_with(".png") && !have.contains(&f.to_lowercase())).collect();
+        }
+        let touches = |x: &Installed| -> bool {
+            if !reach(&cfg, x).iter().any(|a| hits.contains_key(a)) { return false }
+            spread(&app, &cfg, x).is_ok_and(|t| t.iter().any(|(a, f)| hits.get(a).is_some_and(|h| open(a).and_then(|r| layers::targets(&r, f)).is_ok_and(|t| t.iter().any(|(e, n)| h.get(e).is_some_and(|k| layers::clash(k, n)))))))
+        };
+        let rivals: Vec<usize> = cfg.mods.iter().enumerate().filter(|(_, x)| x.enabled && x.manifest.id != m.id && touches(x)).map(|(i, _)| i).collect();
         if order.is_none() && !rivals.is_empty() {
             return Ok(Outcome { name: m.name, conflicts: rivals.iter().map(|i| { let m = &cfg.mods[*i].manifest; if m.pack.is_empty() { m.name.clone() } else { format!("{} ({})", m.name, m.pack) } }).collect(), missing: vec![] });
         }
         // Попередня версія цього мода: її файли теж треба перерахувати.
+        let dir = root(&app)?;
         let home = dir.join(&m.id);
-        let prev = cfg.mods.iter().position(|x| x.manifest.id == m.id);
-        let mut touched = files.iter().map(|f| f.file_name().unwrap().to_owned()).collect::<Vec<_>>();
+        let mut todo = mine;
+        if let Some(o) = prev.map(|i| &cfg.mods[i]).filter(|o| o.enabled) { merge(&mut todo, spread(&app, &cfg, o).unwrap_or_default()) }
         let backup = dir.join(format!(".{}", m.id));
         fs::create_dir_all(&dir)?;
         let _ = fs::remove_dir_all(&backup);
-        if home.exists() {
-            touched.extend(pack::contents(&home).unwrap_or_default().iter().map(|f| f.file_name().unwrap().to_owned()));
-            fs::rename(&home, &backup)?;
-        }
-        let done = (|| {
-            fs::create_dir_all(&home)?;
-            for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, home.join(f.file_name().unwrap()))?; }
-            let mut next = cfg.clone();
-            let old = prev.map(|i| next.mods.remove(i));
-            let new = Installed { manifest: m.clone(), enabled: true, archive: archive.clone(), glow: old.as_ref().map(|o| o.glow.clone()).unwrap_or_default() };
-            let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.is_none() { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
-            next.mods.insert(at, new);
-            let names: Vec<PathBuf> = touched.iter().map(PathBuf::from).collect();
-            if let Some(o) = old.filter(|o| o.enabled && o.archive != archive && !o.archive.as_os_str().is_empty()) { rebuild(&app, &next, &o.archive, &names, &m.name)? }
-            rebuild(&app, &next, &archive, &names, &m.name)?;
-            s.edit(|c| { c.mods = next.mods; Ok(()) })
-        })();
-        if done.is_err() {
-            let _ = fs::remove_dir_all(&home);
-            if backup.exists() { fs::rename(&backup, &home)? }
-        }
+        if home.exists() { fs::rename(&home, &backup)? }
+        let undo = || { let _ = fs::remove_dir_all(&home); if backup.exists() { let _ = fs::rename(&backup, &home); } };
+        let put = (|| -> Result<()> { fs::create_dir_all(&home)?; for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, home.join(f.file_name().unwrap()))?; } Ok(()) })();
+        if let Err(e) = put { undo(); return Err(e) }
+        let mut next = cfg.clone();
+        if let Some(i) = prev { next.mods.remove(i); }
+        let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.is_none() { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
+        new.enabled = true;
+        next.mods.insert(at, new);
+        push(&app, &next, &cfg, &todo, &m.name, undo)?;
+        s.edit(|c| { c.mods = next.mods; Ok(()) })?;
         let _ = fs::remove_dir_all(&backup);
         let _ = fs::remove_dir_all(&staged);
-        let missing = touched.iter().map(|f| f.to_string_lossy().into_owned()).filter(|f| !f.ends_with(".png") && !mine.keys().any(|e| e.rsplit('/').next().unwrap().eq_ignore_ascii_case(f))).collect();
-        done.map(|_| Outcome { name: m.name, conflicts: vec![], missing })
+        Ok(Outcome { name: m.name, conflicts: vec![], missing })
     })())
 }
 
@@ -238,33 +289,49 @@ pub fn mod_add(app: AppHandle, s: State<App>, id: Option<String>, path: Option<P
 
 fn change(app: &AppHandle, s: &App, id: &str, f: impl FnOnce(&mut Vec<Installed>, usize)) -> Result<()> {
     let _g = s.op.lock().unwrap();
-    let mut c = s.config.lock().unwrap().clone();
+    let old = s.config.lock().unwrap().clone();
+    let mut c = old.clone();
     let i = c.mods.iter().position(|m| m.manifest.id == id).context("мод не знайдено")?;
     let m = c.mods[i].clone();
-    let files: Vec<PathBuf> = m.manifest.files.keys().filter(|f| f.contains('/')).map(|f| PathBuf::from(f.rsplit('/').next().unwrap())).collect();
     f(&mut c.mods, i);
     let on = c.mods.get(i).is_some_and(|x| x.manifest.id == id && x.enabled);
     if on || m.enabled {
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
         crate::load_keys(app);
-        let mut at = m.archive.clone();
-        if on && !m.enabled {
-            at = locate(&c, &m.manifest, &pack::contents(&root(app)?.join(id))?, &mut None)?;
-            c.mods[i].archive = at.clone();
-        }
-        rebuild(app, &c, &at, &files, &m.manifest.name)?;
+        if on && !m.enabled && m.manifest.places.is_empty() { c.mods[i].archive = locate(&c, &m.manifest, &pack::contents(&root(app)?.join(id))?, &mut None)?; }
+        // Файли могли зникнути з диска. Тоді для вимкнення досить назв із опису мода.
+        let now = if on { c.mods[i].clone() } else { m.clone() };
+        let todo = if on { able(spread(app, &c, &now)?)?.0 } else { spread(app, &c, &now).unwrap_or_else(|_| named(&c, &now)).into_iter().filter(|(a, _)| now.manifest.places.is_empty() || Rpf::open(a).is_ok()).collect() };
+        push(app, &c, &old, &todo, &m.manifest.name, || {})?;
     }
     s.edit(|x| { x.mods = c.mods; Ok(()) })
+}
+/// Те саме, що `spread`, але з самих назв: для скіна, файлів якого вже немає.
+fn named(c: &Config, m: &Installed) -> Todo {
+    reach(c, m).into_iter().map(|a| (a, m.manifest.files.keys().filter(|f| f.contains('/')).map(|f| File::from(PathBuf::from(f.rsplit('/').next().unwrap()))).collect())).collect()
 }
 #[derive(Deserialize)]
 pub struct Src { id: Option<String>, path: Option<PathBuf> }
 #[derive(Serialize, Default)]
-pub struct Many { done: usize, /** «назва: причина» */ failed: Vec<String> }
-type Todo = BTreeMap<PathBuf, BTreeSet<PathBuf>>;
-fn names(files: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ { files.iter().map(|f| PathBuf::from(f.file_name().unwrap())) }
+pub struct Many { done: usize, /** «назва: причина» */ failed: Vec<String>, /** Моди, які тепер є в бібліотеці. */ ids: Vec<String> }
 /// Переписує кожен зачеплений архів один раз. Повертає архіви, які змінити не вдалося: вони лишилися, як були.
 fn apply(app: &AppHandle, next: &Config, todo: &Todo, label: &str) -> Vec<(PathBuf, String)> {
-    todo.iter().filter(|(a, _)| !a.as_os_str().is_empty()).filter_map(|(a, n)| rebuild(app, next, a, &n.iter().cloned().collect::<Vec<_>>(), label).err().map(|e| (a.clone(), format!("{e:#}")))).collect()
+    todo.iter().filter_map(|(a, f)| rebuild(app, next, a, f, label).err().map(|e| (a.clone(), format!("{e:#}")))).collect()
+}
+
+/// Частина архівів не змінилася: моди, які на них розраховували, повертаємо в попередній стан і прибираємо з решти архівів.
+fn retreat(app: &AppHandle, old: &Config, next: &mut Config, bad: &[(PathBuf, String)], mine: impl Fn(&Installed) -> bool, state: impl Fn(&Installed) -> bool) -> Vec<(String, String)> {
+    let (mut out, mut again) = (vec![], Todo::new());
+    for i in 0..next.mods.len() {
+        let m = next.mods[i].clone();
+        if !mine(&m) { continue }
+        let Some((_, e)) = bad.iter().find(|(a, _)| reach(old, &m).contains(a)) else { continue };
+        merge(&mut again, spread(app, old, &m).unwrap_or_else(|_| named(old, &m)).into_iter().filter(|(a, _)| !bad.iter().any(|b| &b.0 == a) && Rpf::open(a).is_ok()).collect());
+        next.mods[i].enabled = state(&m);
+        out.push((m.manifest.name.clone(), e.clone()));
+    }
+    if !again.is_empty() { apply(app, next, &again, "повернуто після помилки"); }
+    out
 }
 
 /// Встановлює (on) або лише додає кілька модів за раз. Новіші лягають поверх наявних.
@@ -281,6 +348,7 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
         }
         let cfg = s.config.lock().unwrap().clone();
         let (mut next, mut out, mut todo, mut guns, mut fresh) = (cfg.clone(), Many::default(), Todo::new(), None, BTreeSet::new());
+        let mut out_ids: Vec<String> = vec![];
         let (home, n) = (root(&app)?, all.len());
         fs::create_dir_all(&home)?;
         for (k, i) in all.iter().enumerate() {
@@ -290,12 +358,12 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
                 let (m, staged) = stage(&app, i.id.as_deref(), i.path.as_deref())?;
                 title = m.name.clone();
                 let prev = next.mods.iter().position(|x| x.manifest.id == m.id);
+                out_ids.push(m.id.clone());
                 if !on && prev.is_some() { return Ok(()) }
-                let files = pack::contents(&staged)?;
-                let archive = if on { locate(&cfg, &m, &files, &mut guns)? } else { PathBuf::new() };
+                let archive = if on && m.places.is_empty() { locate(&cfg, &m, &pack::contents(&staged)?, &mut guns)? } else { PathBuf::new() };
                 let (dir, old) = (home.join(&m.id), home.join(format!(".{}", m.id)));
-                let mut touched: BTreeSet<PathBuf> = names(&files).collect();
-                touched.extend(names(&pack::contents(&dir).unwrap_or_default()));
+                // Файли попередньої версії: їх місця теж треба перерахувати.
+                let was = prev.map(|p| &next.mods[p]).filter(|x| x.enabled).map(|x| spread(&app, &cfg, x).unwrap_or_else(|_| named(&cfg, x)));
                 let _ = fs::remove_dir_all(&old);
                 if dir.exists() { fs::rename(&dir, &old)? }
                 let put = (|| -> Result<()> { fs::create_dir_all(&dir)?; for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, dir.join(f.file_name().unwrap()))?; } Ok(()) })();
@@ -303,18 +371,20 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
                 let _ = fs::remove_dir_all(&old);
                 let prev = prev.map(|p| next.mods.remove(p));
                 let glow = prev.as_ref().map(|x| x.glow.clone()).unwrap_or_default();
-                if let Some(x) = prev.filter(|x| x.enabled) { todo.entry(x.archive).or_default().extend(touched.clone()) }
-                if on { todo.entry(archive.clone()).or_default().extend(touched) }
-                fresh.insert(m.id.clone());
-                next.mods.push(Installed { manifest: m, enabled: on, archive, glow });
+                let new = Installed { manifest: m, enabled: on, archive, glow };
+                let mine = if on { let t = spread(&app, &cfg, &new)?; if new.manifest.places.is_empty() { t } else { able(t)?.0 } } else { Todo::new() };
+                merge(&mut todo, was.unwrap_or_default());
+                merge(&mut todo, mine);
+                fresh.insert(new.manifest.id.clone());
+                next.mods.push(new);
                 Ok(())
             };
             if let Err(e) = one() { out.failed.push(format!("{title}: {e:#}")) } else { out.done += 1 }
         }
-        for (a, e) in apply(&app, &next, &todo, &format!("встановлено скінів: {}", fresh.len())) {
-            for m in next.mods.iter_mut().filter(|m| m.archive == a && fresh.contains(&m.manifest.id)) { m.enabled = false; out.done -= 1; out.failed.push(format!("{}: {e}", m.manifest.name)) }
-        }
+        let bad = apply(&app, &next, &todo, &format!("встановлено скінів: {}", fresh.len()));
+        for (id, e) in retreat(&app, &cfg, &mut next, &bad, |m| fresh.contains(&m.manifest.id) && m.enabled, |_| false) { out.done -= 1; out.failed.push(format!("{id}: {e}")) }
         for k in 0..n { let _ = fs::remove_dir_all(cache(&app)?.join(format!("bundle-{k}"))); }
+        out.ids = out_ids;
         s.edit(|c| { c.mods = next.mods; Ok(()) })?;
         Ok(out)
     })())
@@ -326,24 +396,31 @@ pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String)
         let _g = s.op.lock().unwrap();
         let cfg = s.config.lock().unwrap().clone();
         let mine: BTreeSet<String> = cfg.mods.iter().map(|m| m.manifest.id.clone()).filter(|i| ids.contains(i)).collect();
-        let on = action == "on";
-        ensure!(["on", "off", "remove"].contains(&action.as_str()), "невідома дія");
+        // top: увімкнути й покласти поверх решти в тому порядку, в якому їх передали.
+        let on = action == "on" || action == "top";
+        ensure!(["on", "top", "off", "remove"].contains(&action.as_str()), "невідома дія");
         let (mut next, mut out, mut todo, mut guns) = (cfg.clone(), Many::default(), Todo::new(), None);
         if on || cfg.mods.iter().any(|m| m.enabled && mine.contains(&m.manifest.id)) { ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть"); crate::load_keys(&app); }
         let home = root(&app)?;
-        for m in next.mods.iter_mut().filter(|m| mine.contains(&m.manifest.id) && m.enabled != on) {
-            let files = pack::contents(&home.join(&m.manifest.id));
-            if on { match files.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|f| locate(&cfg, &m.manifest, f, &mut guns)) { Ok(a) => m.archive = a, Err(e) => { out.failed.push(format!("{}: {e:#}", m.manifest.name)); continue } } }
-            m.enabled = on;
-            todo.entry(m.archive.clone()).or_default().extend(m.manifest.files.keys().filter(|f| f.contains('/')).map(|f| PathBuf::from(f.rsplit('/').next().unwrap())));
-        }
-        let bad = apply(&app, &next, &todo, if on { "увімкнено пак" } else { "вимкнено пак" });
-        for m in next.mods.iter_mut().filter(|m| mine.contains(&m.manifest.id)) {
-            if let Some((_, e)) = bad.iter().find(|(a, _)| *a == m.archive) {
-                m.enabled = cfg.mods.iter().any(|x| x.manifest.id == m.manifest.id && x.enabled);
-                out.failed.push(format!("{}: {e}", m.manifest.name));
+        if action == "top" { next.mods.sort_by_key(|m| ids.iter().position(|i| *i == m.manifest.id).map_or(0, |p| p + 1)); }
+        for i in 0..next.mods.len() {
+            let m = next.mods[i].clone();
+            if !mine.contains(&m.manifest.id) || m.enabled == on && action != "top" { continue }
+            let one = || -> Result<(PathBuf, Todo)> {
+                if !on { return Ok((m.archive.clone(), spread(&app, &cfg, &m).unwrap_or_else(|_| named(&cfg, &m)).into_iter().filter(|(a, _)| m.manifest.places.is_empty() || Rpf::open(a).is_ok()).collect())) }
+                if !m.manifest.places.is_empty() { return Ok((PathBuf::new(), able(spread(&app, &cfg, &m)?)?.0)) }
+                let a = locate(&cfg, &m.manifest, &pack::contents(&home.join(&m.manifest.id))?, &mut guns)?;
+                let t = spread(&app, &cfg, &Installed { archive: a.clone(), ..m.clone() })?;
+                Ok((a, t))
+            };
+            let mut one = one;
+            match one() {
+                Ok((a, t)) => { merge(&mut todo, t); next.mods[i].archive = a; next.mods[i].enabled = on; }
+                Err(e) => out.failed.push(format!("{}: {e:#}", m.manifest.name)),
             }
         }
+        let bad = apply(&app, &next, &todo, if on { "увімкнено пак" } else { "вимкнено пак" });
+        for (n, e) in retreat(&app, &cfg, &mut next, &bad, |m| mine.contains(&m.manifest.id), |m| cfg.mods.iter().any(|x| x.manifest.id == m.manifest.id && x.enabled)) { out.failed.push(format!("{n}: {e}")) }
         if action == "remove" {
             let gone: Vec<String> = next.mods.iter().filter(|m| mine.contains(&m.manifest.id) && !m.enabled).map(|m| m.manifest.id.clone()).collect();
             next.mods.retain(|m| !gone.contains(&m.manifest.id));
@@ -356,7 +433,7 @@ pub fn mods_set(app: AppHandle, s: State<App>, ids: Vec<String>, action: String)
 }
 /// Збирає вибрані моди в один файл .hudpack.
 #[tauri::command(async)]
-pub fn mods_pack(app: AppHandle, s: State<App>, ids: Vec<String>, info: pack::Info, to: PathBuf) -> Res<u64> {
+pub fn mods_pack(app: AppHandle, s: State<App>, ids: Vec<String>, projects: Option<Vec<String>>, info: pack::Info, to: PathBuf) -> Res<u64> {
     say((|| {
         info.check()?;
         let _g = s.op.lock().unwrap();
@@ -368,7 +445,15 @@ pub fn mods_pack(app: AppHandle, s: State<App>, ids: Vec<String>, info: pack::In
         for m in c.mods.iter().filter(|m| ids.contains(&m.manifest.id)) {
             let d = home.join(&m.manifest.id);
             let f = tmp.join(format!("{}-{}.hudmod", m.manifest.id, m.manifest.version));
-            pack::write(Manifest { pack: info.name.clone(), ..m.manifest.clone() }, &pack::contents(&d)?, fs::read(d.join("cover.jpg")).ok(), &f).with_context(|| m.manifest.name.clone())?;
+            pack::write(Manifest { pack: info.name.clone(), ..m.manifest.clone() }, &pack::stored(&d, &m.manifest)?, fs::read(d.join("cover.jpg")).ok(), &f).with_context(|| m.manifest.name.clone())?;
+            v.push(f);
+        }
+        for p in c.projects.iter().filter(|p| projects.iter().flatten().any(|i| *i == p.id)) {
+            let files = crate::glow::bake(&app, hudplus::project::files(&p.dir)?, &p.glow)?;
+            ensure!(!files.is_empty(), "{}: у проєкті ще немає вашого скіна", p.name);
+            let m = Manifest { name: p.name.trim().into(), author: info.author.clone(), version: info.version.clone(), category: "gunpack".into(), pack: info.name.clone(), ..identity(&c, p) };
+            let f = tmp.join(format!("{}-{}.hudmod", m.id, m.version));
+            pack::write(m, &files, None, &f).with_context(|| p.name.clone())?;
             v.push(f);
         }
         ensure!(!v.is_empty(), "не вибрано жодного скіна");
@@ -394,6 +479,7 @@ pub fn mod_scene(app: AppHandle, s: State<App>, id: String) -> Res<Scene> {
         let _g = s.op.lock().unwrap();
         crate::load_keys(&app);
         let c = s.config.lock().unwrap().clone();
+        ensure!(!c.mods.iter().any(|m| m.manifest.id == id && !m.manifest.places.is_empty()), "у цьому моді немає зброї");
         let (m, dir) = match c.mods.iter().find(|m| m.manifest.id == id) { Some(m) => (m.manifest.clone(), root(&app)?.join(&id)), None => stage(&app, Some(&id), None)? };
         let files = pack::contents(&dir)?;
         // Мод може мати власну модель.
@@ -451,14 +537,9 @@ pub fn project_pack(app: AppHandle, s: State<App>, id: String, draft: Draft, to:
             files.push(f);
         }
         ensure!(!files.is_empty(), "оберіть хоча б одну текстуру");
-        let slug: String = p.weapon.trim_start_matches("w_").replace('_', "-");
         let m = Manifest {
-            // Однаковий id у наступних версіях, щоб гравці отримували оновлення, а не другий мод.
-            id: format!("{}-{}", slug.chars().take(40).collect::<String>(), p.id),
             name: draft.name.trim().into(), author: draft.author.trim().into(), version: draft.version.trim().into(), category: draft.category, description: draft.description.trim().into(),
-            weapon: p.weapon.clone(),
-            archive: s.config.lock().unwrap().game.as_ref().and_then(|g| p.archive.strip_prefix(g).ok()).map(|a| a.to_string_lossy().replace('\\', "/")).unwrap_or_default(),
-            ..Default::default()
+            ..identity(&s.config.lock().unwrap(), &p)
         };
         let cover = draft.cover.as_deref().and_then(|c| c.strip_prefix("data:image/jpeg;base64,")).map(|c| STANDARD.decode(c)).transpose()?;
         let m = pack::write(m, &files, cover, &to)?;
@@ -466,4 +547,12 @@ pub fn project_pack(app: AppHandle, s: State<App>, id: String, draft: Draft, to:
         s.edit(|c| { c.author = Some(m.author); Ok(()) })?;
         Ok(fs::metadata(&to)?.len())
     })())
+}
+/// Незмінна частина опису мода, зібраного з проєкту. Однаковий id у наступних версіях, щоб гравці отримували оновлення, а не другий мод.
+fn identity(c: &Config, p: &crate::Project) -> Manifest {
+    let slug: String = p.weapon.trim_start_matches("w_").replace('_', "-");
+    Manifest {
+        id: format!("{}-{}", slug.chars().take(40).collect::<String>(), p.id), weapon: p.weapon.clone(),
+        archive: c.game.as_ref().and_then(|g| p.archive.strip_prefix(g).ok()).map(|a| a.to_string_lossy().replace('\\', "/")).unwrap_or_default(), ..Default::default()
+    }
 }

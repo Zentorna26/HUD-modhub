@@ -12,7 +12,7 @@ def manifest(f):
         if extra:
             raise SystemExit(f"{f.name}: зайві файли {sorted(extra)}")
         for n, h in m["files"].items():
-            if not re.fullmatch(r"cover\.jpg|textures/[\w+.-]+\.png|files/[\w+.-]+\.(ytd|ydr)", n, re.I | re.A):
+            if not re.fullmatch(r"cover\.jpg|textures/[\w+.-]+\.png|files/[\w+.-]+\.(ytd|ydr)|game/[\w+.-]+\.(ytd|ydr|ydd|yft|ypt|gfx|xml|dat|meta|ymt|awc|rel)", n, re.I | re.A):
                 raise SystemExit(f"{f.name}: заборонений файл {n}")
             if hashlib.sha256(z.read(n)).hexdigest() != h:
                 raise SystemExit(f"{f.name}: пошкоджено {n}")

@@ -50,7 +50,7 @@ pub fn unmasked(archive: &Path) -> PathBuf {
     match archive.strip_prefix(f) { Ok(x) if !x.as_os_str().is_empty() => a.join(x), _ => a }
 }
 fn lib(app: &AppHandle, r: &Redux) -> Result<PathBuf> { Ok(root(app)?.join(&r.id).join(&r.file)) }
-fn spot(c: &Config, r: &Redux) -> Result<PathBuf> {
+pub fn spot(c: &Config, r: &Redux) -> Result<PathBuf> {
     ensure!(!r.target.is_empty(), "оберіть, який файл гри замінює цей редукс");
     let mut p = c.game.clone().context("спершу вкажіть папку гри в налаштуваннях")?;
     p.extend(r.target.split('/'));
@@ -177,23 +177,23 @@ fn moved(app: &AppHandle, s: &App, id: &str, place: Place) -> Result<()> {
 /// Накладає на файл гри увімкнені моди та проєкти. `on`: false — знімає всі, крім проєктів самого редуксу.
 fn relayer(app: &AppHandle, c: &Config, file: &Path, on: bool) -> Result<()> {
     let mut c = c.clone();
-    let home = mods::root(app)?;
-    let mut all: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
-    for m in c.mods.iter().filter(|m| m.enabled && m.archive.starts_with(file)) { all.push((m.archive.clone(), hudplus_files(&home.join(&m.manifest.id)))) }
-    for p in c.projects.iter().filter(|p| p.auto && p.redux.is_none() && p.archive.starts_with(file)) { all.push((p.archive.clone(), hudplus::project::files(&p.dir).unwrap_or_default())) }
+    let mut all: Vec<(PathBuf, Vec<layers::File>)> = vec![];
+    for m in c.mods.iter().filter(|m| m.enabled) { all.extend(mods::spread(app, &c, m).unwrap_or_default().into_iter().filter(|(a, _)| a.starts_with(file))) }
+    for p in c.projects.iter().filter(|p| p.auto && p.redux.is_none() && p.archive.starts_with(file)) { all.push((p.archive.clone(), hudplus::project::files(&p.dir).unwrap_or_default().into_iter().map(Into::into).collect())) }
     if !on {
-        c.mods.iter_mut().filter(|m| m.archive.starts_with(file)).for_each(|m| m.enabled = false);
+        // Розділ, який міняє ще й інші файли, тут вимкнено лише на час перестановки цього.
+        let hit: BTreeSet<String> = c.mods.iter().filter(|m| mods::reach(&c, m).iter().any(|a| a.starts_with(file))).map(|m| m.manifest.id.clone()).collect();
+        c.mods.iter_mut().filter(|m| hit.contains(&m.manifest.id)).for_each(|m| m.enabled = false);
         c.projects.iter_mut().filter(|p| p.redux.is_none() && p.archive.starts_with(file)).for_each(|p| p.auto = false);
     }
     for a in all.iter().map(|(a, _)| a.clone()).collect::<BTreeSet<_>>() {
         // У редуксі такого вкладеного архіву може не бути: тоді мод просто не діє.
         if Rpf::open(&a).is_err() { continue }
-        let files: Vec<PathBuf> = all.iter().filter(|(x, _)| x == &a).flat_map(|(_, f)| f.clone()).collect();
+        let files: Vec<layers::File> = all.iter().filter(|(x, _)| x == &a).flat_map(|(_, f)| f.clone()).collect();
         mods::rebuild(app, &c, &a, &files, if on { "повторно накладено" } else { "знято перед заміною файлу" })?;
     }
     Ok(())
 }
-fn hudplus_files(d: &Path) -> Vec<PathBuf> { crate::pack::contents(d).unwrap_or_default() }
 
 #[derive(Serialize)]
 pub struct Row { id: String, name: String, file: String, target: String, place: Place, size: u64, changes: usize, options: Vec<String>, problem: &'static str }
@@ -404,7 +404,7 @@ pub fn redux_target(s: State<App>, id: String, target: String) -> Res<()> {
         Ok(())
     }))
 }
-fn get(c: &Config, id: &str) -> Result<Redux> { c.reduxes.iter().find(|r| r.id == id).cloned().context("редукс не знайдено") }
+pub fn get(c: &Config, id: &str) -> Result<Redux> { c.reduxes.iter().find(|r| r.id == id).cloned().context("редукс не знайдено") }
 
 /// Повертає папки доповнень, яких у редуксі бракує. Порожній список означає, що встановлено.
 #[tauri::command(async)]
@@ -513,8 +513,8 @@ pub struct Index { archives: Vec<String>, /** архів, шлях, розмір
 /// Вкладений архів, який не вдалося прочитати, і чому.
 #[derive(Serialize)]
 pub struct Locked { path: String, why: String }
-fn place(app: &AppHandle, s: &App, id: &str) -> Result<PathBuf> { let c = s.config.lock().unwrap().clone(); here(app, &c, &get(&c, id)?) }
-fn inner(file: &Path, archive: &str) -> PathBuf { let mut p = file.to_path_buf(); p.extend(archive.split('/').filter(|x| !x.is_empty())); p }
+pub fn place(app: &AppHandle, s: &App, id: &str) -> Result<PathBuf> { let c = s.config.lock().unwrap().clone(); here(app, &c, &get(&c, id)?) }
+pub fn inner(file: &Path, archive: &str) -> PathBuf { let mut p = file.to_path_buf(); p.extend(archive.split('/').filter(|x| !x.is_empty())); p }
 
 #[tauri::command(async)]
 pub fn redux_index(app: AppHandle, s: State<App>, id: String) -> Res<Index> {
@@ -671,7 +671,7 @@ pub fn redux_undo(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<u
         let c = s.config.lock().unwrap().clone();
         let r = get(&c, &id)?;
         ensure!(r.place == Place::Library || !game_running(), "закрийте гру та OpenIV, а тоді повторіть");
-        crate::undo(&s, &here(&app, &c, &r)?, all)
+        crate::undo(&app, &s, &here(&app, &c, &r)?, all)
     })())
 }
 /// Дістає файли скіна в порожню папку.

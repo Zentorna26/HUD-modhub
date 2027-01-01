@@ -25,3 +25,8 @@ export function mapTile(path: string): { set: string; row: number; col: number }
   const m = /(?:^|\/)(minimap(?:_sea)?)_([0-2])_([01])\.ytd$/i.exec(path);
   return m && { set: m[1].toLowerCase(), row: +m[2], col: +m[3] };
 }
+/** Розділ мода, вийнятого з редуксу. У старих і збройових модів його немає. */
+export function kindOfMod(places?: Record<string, string>) {
+  const [, a, e] = Object.values(places ?? {})[0]?.split('|') ?? [];
+  return e ? KINDS.find((k) => k.id === kindOf(a, e)) : undefined;
+}

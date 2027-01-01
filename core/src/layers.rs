@@ -99,17 +99,40 @@ pub fn forget(file: &Path) {
     let _ = fs::remove_dir_all(Journal::new(file).dir().join("base"));
 }
 
-/// Що змінює набір файлів: .ytd або .ydr в архіві → назви текстур (для моделі один запис «модель»).
-pub fn targets(r: &Rpf, paths: &[PathBuf]) -> Result<BTreeMap<String, BTreeSet<String>>> {
-    let pngs: Vec<String> = paths.iter().filter(|p| is(p, "png")).map(|p| stem(p)).collect();
-    let ytds: Vec<String> = paths.iter().filter(|p| is(p, "ytd")).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
-    let models: Vec<String> = paths.iter().filter(|p| is(p, "ydr")).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+/// Файл шару. `entry` — точне місце в архіві: його мають розділи редуксу, бо однакові назви там трапляються в різних папках.
+/// Скіни зброї місця не мають, їх шукаємо за назвою.
+#[derive(Clone, Debug)]
+pub struct File { pub path: PathBuf, pub entry: Option<String> }
+impl From<PathBuf> for File { fn from(path: PathBuf) -> Self { Self { path, entry: None } } }
+impl File {
+    /// Чи замінює цей файл запис архіву цілком.
+    fn whole(&self, entry: &str) -> bool {
+        match &self.entry {
+            Some(e) => e.eq_ignore_ascii_case(entry),
+            None => (is(&self.path, "ytd") || is(&self.path, "ydr")) && self.path.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == leaf(entry)),
+        }
+    }
+    fn png(&self) -> bool { self.entry.is_none() && is(&self.path, "png") }
+}
+/// Позначка «увесь файл» серед назв текстур.
+pub const ALL: &str = "*";
+/// Чи перетинаються зміни одного запису архіву.
+pub fn clash(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool { a.contains(ALL) || b.contains(ALL) || !a.is_disjoint(b) }
+
+/// Що змінює набір файлів: запис архіву → назви текстур (для моделі один запис «модель», для розділу редуксу — ALL).
+pub fn targets<F: Clone + Into<File>>(r: &Rpf, files: &[F]) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let files: Vec<File> = files.iter().cloned().map(Into::into).collect();
+    let pngs: Vec<String> = files.iter().filter(|f| f.png()).map(|f| stem(&f.path)).collect();
+    let exact: BTreeSet<String> = files.iter().filter_map(|f| f.entry.as_ref()).map(|e| e.to_lowercase()).collect();
+    let loose: Vec<&File> = files.iter().filter(|f| f.entry.is_none() && !f.png()).collect();
     let mut out = BTreeMap::new();
-    for e in r.entries().iter().filter(|e| matches!(e.kind, Kind::Res { .. }) && models.contains(&leaf(&e.path))) { out.insert(e.path.clone(), BTreeSet::from(["модель".to_string()])); }
-    for e in r.entries().iter().filter(|e| matches!(e.kind, Kind::Res { .. }) && e.path.to_lowercase().ends_with(".ytd")) {
+    for e in r.entries().iter().filter(|e| !matches!(e.kind, Kind::Dir { .. })) {
+        if exact.contains(&e.path.to_lowercase()) { out.insert(e.path.clone(), BTreeSet::from([ALL.to_string()])); continue }
+        if !matches!(e.kind, Kind::Res { .. }) { continue }
         let l = leaf(&e.path);
+        let whole = loose.iter().any(|f| f.whole(&e.path));
+        if !l.ends_with(".ytd") { if whole { out.insert(e.path.clone(), BTreeSet::from(["модель".to_string()])); } continue }
         let base = l.trim_end_matches(".ytd").trim_end_matches("+hi").trim_end_matches(|c: char| c.is_ascii_digit());
-        let whole = ytds.contains(&l);
         if !whole && !pngs.iter().any(|n| n.starts_with(base)) { continue }
         let y = Ytd::parse(&r.read(e)?).with_context(|| e.path.clone())?;
         let t: BTreeSet<String> = y.textures.iter().map(|t| t.name.to_lowercase()).filter(|n| whole || pngs.contains(n)).collect();
@@ -119,32 +142,32 @@ pub fn targets(r: &Rpf, paths: &[PathBuf]) -> Result<BTreeMap<String, BTreeSet<S
 }
 
 /// Рахує новий вміст для `entries`. Пізніші шари перекривають попередні.
-pub fn compose(r: &Rpf, b: &Bases, entries: &BTreeSet<String>, layers: &[Vec<PathBuf>]) -> Result<Vec<(String, Vec<u8>)>> {
+pub fn compose<F: Clone + Into<File>>(r: &Rpf, b: &Bases, entries: &BTreeSet<String>, layers: &[Vec<F>]) -> Result<Vec<(String, Vec<u8>)>> {
+    let layers: Vec<Vec<File>> = layers.iter().map(|l| l.iter().cloned().map(Into::into).collect()).collect();
     let mut out = vec![];
     for entry in entries {
         let mut x = b.get(r, entry)?;
         let mut set: HashMap<String, &PathBuf> = HashMap::new();
-        for l in layers {
-            if let Some(p) = l.iter().find(|p| (is(p, "ytd") || is(p, "ydr")) && p.file_name().unwrap().to_string_lossy().to_lowercase() == leaf(entry)) {
-                x = fs::read(p)?;
+        for l in &layers {
+            if let Some(f) = l.iter().find(|f| f.whole(entry)) {
+                x = fs::read(&f.path)?;
                 set.clear();
             }
-            set.extend(l.iter().filter(|p| is(p, "png")).map(|p| (stem(p), p)));
+            if entry.to_lowercase().ends_with(".ytd") { set.extend(l.iter().filter(|f| f.png()).map(|f| (stem(&f.path), &f.path))); }
         }
-        if !entry.to_lowercase().ends_with(".ytd") {
-            if r.read(r.find(entry)?)? != x { out.push((entry.clone(), x)) }
-            continue;
-        }
-        let mut y = Ytd::parse(&x).with_context(|| entry.clone())?;
-        let names: Vec<String> = y.textures.iter().map(|t| t.name.clone()).collect();
-        let mut changed = false;
-        for n in names {
-            if let Some(p) = set.get(&n.to_lowercase()) {
-                y.set(&n, &image::open(p).with_context(|| format!("не вдалося прочитати {}", p.display()))?.to_rgba8())?;
-                changed = true;
+        // Текстури інтерфейсу бувають у форматах, яких HUD+ не розбирає: без PNG зверху це й не потрібно.
+        if !set.is_empty() {
+            let mut y = Ytd::parse(&x).with_context(|| entry.clone())?;
+            let names: Vec<String> = y.textures.iter().map(|t| t.name.clone()).collect();
+            let mut changed = false;
+            for n in names {
+                if let Some(p) = set.get(&n.to_lowercase()) {
+                    y.set(&n, &image::open(p).with_context(|| format!("не вдалося прочитати {}", p.display()))?.to_rgba8())?;
+                    changed = true;
+                }
             }
+            if changed { x = y.pack()? }
         }
-        if changed { x = y.pack()? }
         if r.read(r.find(entry)?)? != x { out.push((entry.clone(), x)) }
     }
     Ok(out)

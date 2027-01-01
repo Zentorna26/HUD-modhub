@@ -8,6 +8,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod, type PackInfo } from './api';
+import { BuildCard, BuildScreen, NewBuild, useBuilds } from './Build';
 import { Catalog, ModPage, MyMods, PackPage, useInstall } from './Mods';
 import { flip, ProjectScreen } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
@@ -49,9 +50,10 @@ function App() {
   }, [say]);
   useEffect(refresh, [refresh]);
   // Відкат у проєкті міг вимкнути моди.
-  useEffect(() => { if (page === 'mods') api.mods().then(setMods).catch(() => {}); }, [page]);
+  useEffect(() => { if (page === 'mods' || page === 'projects' || page.startsWith('build:')) api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh);
   const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); });
+  const col = useBuilds(config?.builds ?? [], () => { reload(); refresh(); }, say);
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
@@ -70,6 +72,7 @@ function App() {
   if (!config) return null;
 
   const cur = config.projects.find((p) => p.id === page);
+  const build = config.builds.find((b) => 'build:' + b.id === page);
   const id = page.startsWith('mod:') ? page.slice(4) : '';
   const own = mods.find((m) => m.id === id);
   const listed = cat.items.find((m) => m.id === id);
@@ -77,7 +80,7 @@ function App() {
   const mod = listed ? { ...listed, installed: own?.version ?? null, enabled: own?.enabled ?? false } : own;
   const items = cat.items.map((m) => { const o = mods.find((x) => x.id === m.id); return { ...m, installed: o?.version ?? null, enabled: o?.enabled ?? false }; });
   const pack = page.startsWith('pack:') ? page.slice(5) : '';
-  const nameOf = (p: string) => ({ catalog: 'Каталог', mods: 'Мої моди', reduxes: 'Редукси', projects: 'Проєкти', settings: 'Налаштування' })[p] ?? (p.startsWith('pack:') ? p.slice(5) : p.startsWith('redux:') ? red.list.find((r) => r.id === p.slice(6))?.name : undefined) ?? 'Назад';
+  const nameOf = (p: string) => ({ catalog: 'Каталог', mods: 'Мої моди', reduxes: 'Редукси', projects: 'Проєкти', settings: 'Налаштування' })[p] ?? (p.startsWith('pack:') ? p.slice(5) : p.startsWith('build:') ? config.builds.find((b) => 'build:' + b.id === p)?.name : p.startsWith('redux:') ? red.list.find((r) => r.id === p.slice(6))?.name : undefined) ?? 'Назад';
   const from = trail[trail.length - 2] ?? 'catalog';
   const back = { to: ((n) => (n.length > 34 ? n.slice(0, 33) + '…' : n))(nameOf(from)), go: goBack };
   const openMod = (i: string) => setPage('mod:' + i);
@@ -106,16 +109,18 @@ function App() {
           : pack ? <PackPage name={pack} info={cat.packs.find((p) => p.name === pack)} items={items.filter((m) => m.pack === pack)} inst={inst} running={running} open={openMod} back={back} />
           : page === 'mods' ? <MyMods author={config.author ?? ''} mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
-          : curRed ? <ReduxScreen key={curRed.id} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
+          : build ? <BuildScreen key={build.id} b={build} back={back} config={config} mods={mods} catalog={cat.items} running={running} say={say} changed={() => { reload(); refresh(); }} open={setPage} reduxes={() => setPage('reduxes')} gone={() => setTrail(['projects'])} />
+          : curRed ? <ReduxScreen key={curRed.id} col={col} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
           : mod ? <ModPage key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
           : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Скін вимкнено', lines: [] })} running={running} reload={reload} say={say} />
-          : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
+          : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} mods={mods} catalog={cat.items} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
       </div>
       {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
       {inst.dialog}
       {red.dialog}
+      {col.dialog}
       {red.hover && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть, і HUD+ усе розбере</p><p className="text-on-surface-variant">Редукс або ган-пак (папка, архів, .rpf) чи мод (.hudmod, .hudpack)</p></div>}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
@@ -123,14 +128,18 @@ function App() {
   );
 }
 
-function Projects({ config, status, go, make, reload, say }: { config: Config; status: Record<string, Status>; go: (id: string) => void; make: () => void; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+function Projects({ config, status, go, make, reload, say, mods, catalog }: { config: Config; status: Record<string, Status>; go: (id: string) => void; make: () => void; reload: () => void; say: (m: string, bad?: boolean) => void; mods: Mod[]; catalog: Mod[] }) {
   const [drop, setDrop] = useState<Project | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [busy, setBusy] = useState('');
   const turn = async (p: Project, on: boolean) => { setBusy(p.id); await flip(p, on).then((m) => { if (m) say(m); }).catch((e) => say(String(e), true)); setBusy(''); reload(); };
   return (
     <main className="flex flex-col gap-gutter-lg">
-      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="DEV MODE" note={`ПРОЄКТІВ: ${config.projects.length}`} title="Мої проєкти" text="Один проєкт для одного скіна. HUD+ стежить за його папкою і сам оновлює файли гри." />
-        {!!config.projects.length && <button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button>}</section>
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="DEV MODE" note={`ПРОЄКТІВ: ${config.projects.length + config.builds.length}`} title="Мої проєкти" text="Робіть власні скіни або збирайте свій редукс із частин різних редуксів." />
+        <div className="flex flex-wrap gap-gutter-sm"><button className="btn-2" onClick={() => setFresh(true)}><Icon n="layers" />Новий редукс</button>{!!config.projects.length && <button className="btn-1" onClick={make}><Icon n="add" />Новий скін</button>}</div></section>
+      {!!config.builds.length && <section className="flex flex-col gap-gutter-md"><h2 className="font-headline text-headline-md">Мої редукси</h2><div className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.builds.map((b) => <BuildCard key={b.id} b={b} mods={mods} catalog={catalog} projects={config.projects} go={() => go('build:' + b.id)} />)}</div></section>}
+      {!!config.builds.length && !!config.projects.length && <h2 className="font-headline text-headline-md">Мої скіни</h2>}
+      {fresh && <NewBuild say={say} onClose={() => setFresh(false)} done={(b) => { setFresh(false); reload(); go('build:' + b.id); }} />}
       {config.projects.length ? (
         <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.projects.map((p) => { const s = status[p.id]; return (
           <article key={p.id} {...wholeCard(() => go(p.id))} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg cursor-pointer hover:border-primary/50 transition-colors">
@@ -139,7 +148,7 @@ function Projects({ config, status, go, make, reload, say }: { config: Config; s
             <div className="flex items-center gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><Switch on={p.auto} disabled={!!busy} set={(v) => void turn(p, v)} label={`Скін ${p.name} у грі`}><span className={`text-body-sm ${p.auto ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.id ? 'Змінюємо…' : p.auto ? 'Увімкнено' : 'Вимкнено'}</span></Switch><button className="btn-2 !px-2 ml-auto" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>
           </article>); })}</section>
       ) : (
-        <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Logo /><h2 className="font-headline text-headline-lg">Створіть перший скін</h2><p className="text-on-surface-variant max-w-md text-balance">Оберіть зброю, і HUD+ дістане її текстури з гри та покаже модель у 3D.</p><button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button></section>
+        <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Logo /><h2 className="font-headline text-headline-lg">Створіть перший скін</h2><p className="text-on-surface-variant max-w-md text-balance">Оберіть зброю, і HUD+ дістане її текстури з гри та покаже модель у 3D.</p><button className="btn-1" onClick={make}><Icon n="add" />Новий скін</button></section>
       )}
       {drop && <Modal title="Прибрати проєкт зі списку?" onClose={() => setDrop(null)}><p>Скін зникне з гри, а папка проєкту з вашими файлами залишиться на диску.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => api.forget(drop.id).then(() => { setDrop(null); reload(); }).catch((e) => say(String(e), true))}>Прибрати</button></div></Modal>}
     </main>

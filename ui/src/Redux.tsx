@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex } from './api';
 import { ManyButton, Picked, type useInstall } from './Mods';
 import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
+import type { Builds } from './Build';
 import { kindOf, KINDS, mapTile, type Kind } from './kinds';
 import { Preview, type Shoot } from './Preview';
 import { Head, Icon, Modal, Tick, Ticks, type Back, wholeCard } from './ui';
@@ -125,7 +126,7 @@ type Item = { archive: string; path: string; size: number };
 type Tab = 'guns' | 'tex' | 'files' | (string & {});
 const MAX = 200;
 
-export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, project }: { back: Back; r: Redux; red: Red; inst: ReturnType<typeof useInstall>; running: boolean; say: Say; changed: () => void; project: (id: string) => void }) {
+export function ReduxScreen({ back: leave, col, r, red, inst, running, say, changed, project }: { back: Back; col: Builds; r: Redux; red: Red; inst: ReturnType<typeof useInstall>; running: boolean; say: Say; changed: () => void; project: (id: string) => void }) {
   const [x, setX] = useState<Index | null>(null);
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<Tab>('guns');
@@ -188,9 +189,17 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
     } catch (e) { fail(e); }
     setBusy(false);
   };
+  /** Кладе скіни пака в бібліотеку вимкненими й додає їх у власний редукс. */
+  const collect = (list: Gun[]) => col.collect(async () => {
+    const src = [];
+    for (const g of list) src.push({ path: await api.reduxMod(r.id, x!.archives[g.archive], g.dir, g.name, title(g), g === gun ? (shoot.current?.() ?? null) : null) });
+    const m = await api.put(src, false);
+    setPicked(new Set());
+    return { parts: m.ids.map((i) => 'mod:' + i), note: m.failed.length ? `Не вдалося: ${m.failed.slice(0, 3).join('; ')}` : undefined };
+  });
   const flip = (ids: string[], on: boolean) => setPicked((p) => { const n = new Set(p); for (const i of ids) if (on) n.add(i); else n.delete(i); return n; });
   const chip = (k: Tab, t: string, n: number) => <button key={k} aria-pressed={tab === k} onClick={() => { setTab(k); setItem(null); }} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${tab === k ? 'bg-primary-container border-primary/60 text-on-primary-container' : 'bg-surface-container-high/80 border-outline-variant text-on-surface-variant hover:border-primary/50'}`}>{t} ({n})</button>;
-  const line = (key: string, on: boolean, go: () => void, a: ReactNode, b: string) => <button key={key} aria-pressed={on} onClick={go} className={`flex flex-col items-start px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-all">{a}</span><span className="mono break-all">{b}</span></button>;
+  const line = (key: string, on: boolean, go: () => void, a: ReactNode, b: string) => <button key={key} aria-pressed={on} onClick={go} className={`flex flex-col items-start px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-all">{a}</span><span className="mono break-words max-w-full">{b}</span></button>;
   const scene = useCallback((id: string) => { const [a, d, w, e] = id.split('|'); return api.reduxScene(r.id, a, d, w, e ? e.split(',').map((v) => v.split(':') as [string, string]) : []); }, [r.id]);
   // На одному кріпленні показуємо один обвіс, а камуфляжі не накладаємо.
   const worn = new Map<string, string>();
@@ -232,14 +241,15 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
               {tab === 'guns' ? (gun ? <>
                 <header className="flex flex-wrap items-center justify-between gap-gutter-md"><h2 className="font-headline text-headline-md">{title(gun)}</h2><div className="flex flex-wrap gap-gutter-sm">
                   {gun.files.some((f) => /\.ytd$/i.test(f)) && <button className="btn-2" disabled={busy} onClick={() => void skin(gun)}><Icon n="add" />Зробити свій скін</button>}
+                  <button className="btn-2" disabled={busy || !!inst.busy} title="Додати цю зброю у власний редукс" onClick={() => collect([gun, ...chosen])}><Icon n="layers" />В мій редукс</button>
                   {canPut && <><button className="btn-2" disabled={busy || !!inst.busy} title="Зберегти вимкненим, без змін у грі" onClick={() => void put([gun, ...chosen], false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={busy ? 0 : 1} running={running} text={!chosen.length ? 'Поставити скін' : chosen.length === parts.length ? 'Поставити все на зброю' : `Поставити вибране (${chosen.length + 1})`} go={() => void put([gun, ...chosen], true)} /></>}</div></header>
                 {!!parts.length && <fieldset className="flex flex-col gap-gutter-sm"><legend className="text-body-sm text-on-surface-variant pb-gutter-sm">У паку є й обвіси для цієї зброї. Зніміть ті, які не потрібні.</legend><div className="flex flex-wrap gap-gutter-sm">{parts.map((p) => { const on = !off.has(p.name); return <label key={p.name} title={p.name} className={`inline-flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-full border cursor-pointer text-body-sm ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/60 text-on-surface-variant'}`}><Tick on={on} set={(v) => setOff((o) => { const n = new Set(o); if (v) n.delete(p.name); else n.add(p.name); return n; })} label={weaponName(p.name)} />{weaponName(p.name).replace(`${weaponName(gun.name)}: `, '')}</label>; })}</div></fieldset>}
                 {isPart(gun.name) && !!usersOf(gun.name).length && <p className="text-body-sm text-on-surface-variant">Цей обвіс спільний для: {usersOf(gun.name).map(weaponName).join(', ')}.</p>}
                 <div className="h-[360px] flex"><Preview id={look} rev={rev} load={scene} shoot={shoot} /></div>
                 {[...gun.files].sort((a, b) => +/\.ydr$/i.test(a) - +/\.ydr$/i.test(b)).map((f) => <Textures key={f} r={r} i={{ archive: x.archives[gun.archive], path: f, size: 0 }} rev={rev} lock={lock} change={change} say={say} />)}
               </> : <Empty t="Виберіть зброю зі списку." />)
-                : kind && (!item || !found.includes(item)) ? <Overview key={kind.id} r={r} kind={kind} items={kinds.get(kind.id)!} rev={rev} pick={setItem} />
-                : item && (kind || isTex(item) === (tab === 'tex')) ? (isTex(item) ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
+                : kind ? <><SectionBar key={'bar:' + kind.id + (item && found.includes(item) ? item.path : '')} r={r} kind={kind} files={item && found.includes(item) ? [item] : kinds.get(kind.id)!} one={!!item && found.includes(item)} whole={() => setItem(null)} col={col} inst={inst} running={running} say={say} />{!item || !found.includes(item) ? <Overview key={kind.id} r={r} kind={kind} items={kinds.get(kind.id)!} rev={rev} pick={setItem} /> : isTex(item) ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />}</>
+                : item && isTex(item) === (tab === 'tex') ? (isTex(item) ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
                 : <Empty t={tab === 'tex' ? 'Виберіть файл текстур зі списку.' : 'Виберіть файл зі списку. Текстові можна редагувати просто тут.'} />}
             </article>
           </section>
@@ -250,10 +260,34 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
           </section>
         </>
       )}
-      <Picked n={picked.size} clear={() => setPicked(new Set())}><button className="btn-2" disabled={busy || !!inst.busy} onClick={() => void put(x!.weapons.filter((g) => picked.has(key(g))), false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={busy ? 0 : picked.size} running={running} text={`Поставити вибрані (${picked.size})`} go={() => void put(x!.weapons.filter((g) => picked.has(key(g))), true)} /></Picked>
+      <Picked n={picked.size} clear={() => setPicked(new Set())}><button className="btn-2" disabled={busy || !!inst.busy} onClick={() => collect(x!.weapons.filter((g) => picked.has(key(g))))}><Icon n="layers" />В мій редукс</button><button className="btn-2" disabled={busy || !!inst.busy} onClick={() => void put(x!.weapons.filter((g) => picked.has(key(g))), false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={busy ? 0 : picked.size} running={running} text={`Поставити вибрані (${picked.size})`} go={() => void put(x!.weapons.filter((g) => picked.has(key(g))), true)} /></Picked>
       {every && <Modal title="Поставити всі скіни?" onClose={() => setEvery(false)}><p>HUD+ поставить у гру скінів: {x!.weapons.length}. Вони з'являться в «Моїх модах» одним паком, і будь-який можна буде вимкнути.</p><p className="text-on-surface-variant">Якщо на цю зброю вже стоїть інший мод, видно буде новий.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setEvery(false)}>Скасувати</button><button className="btn-1" onClick={() => void put(x!.weapons, true)}>Поставити всі</button></div></Modal>}
       {undo && <Modal title="Повернути все?" onClose={() => setUndo(false)}><p>Буде скасовано змін: {changes.length}, разом зі змінами модів і проєктів у цьому файлі. Він стане таким, яким HUD+ його отримав.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={() => void back(true)}>Повернути все</button></div></Modal>}
     </main>
+  );
+}
+/** Узяти з редуксу лише цей розділ або один його файл. */
+function SectionBar({ r, kind, files, one, whole, col, inst, running, say }: { r: Redux; kind: Kind; files: Item[]; one: boolean; whole: () => void; col: Builds; inst: ReturnType<typeof useInstall>; running: boolean; say: Say }) {
+  const [busy, setBusy] = useState(false);
+  const name = one ? `${kind.name}: ${fileName(files[0].path)}` : kind.name;
+  const take = async () => {
+    const x = await api.section(r.id, name, files.map((f) => [f.archive, f.path]));
+    const left = [x.same && `таких самих, як у грі: ${x.same}`, x.absent && `немає у вашій грі: ${x.absent}`, x.skipped && `не можна перенести: ${x.skipped}`].filter(Boolean).join(', ');
+    return { path: x.path, note: `Узято файлів: ${x.files}${left ? ` (${left})` : ''}` };
+  };
+  const run = async (go: (t: { path: string; note: string }) => Promise<void>) => { setBusy(true); try { await go(await take()); } catch (e) { say(String(e), true); } setBusy(false); };
+  const lock = busy || !!inst.busy || !r.target;
+  return (
+    <div className="flex flex-col gap-gutter-sm pb-gutter-md border-b border-outline-variant/40">
+      <div className="flex flex-wrap items-center gap-gutter-sm">
+        {one && <button className="btn-2" onClick={whole}><Icon n="back" />Увесь розділ</button>}
+        <span className="flex-1" />
+        <button className="btn-2" disabled={lock} onClick={() => col.collect(async () => { const t = await take(); const m = await api.put([{ path: t.path }], false); if (m.failed.length) throw new Error(m.failed.join('; ')); return { parts: m.ids.map((i) => 'mod:' + i), note: t.note }; })}><Icon n="layers" />В мій редукс</button>
+        {r.place === 'library' && <><button className="btn-2" disabled={lock} title="Зберегти вимкненим, без змін у грі" onClick={() => void run((t) => inst.many([{ path: t.path }], false))}><Icon n="library" />В «Мої моди»</button>
+          <button className="btn-1 !text-label-sm" disabled={lock || running} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void run((t) => inst.run({ path: t.path }))}><Icon n="download" />{busy ? 'Виймаємо…' : one ? 'Поставити лише цей файл' : 'Поставити лише цей розділ'}</button></>}
+      </div>
+      <p className="text-body-sm text-on-surface-variant">{r.target ? 'Решта редуксу в гру не потрапить. Якщо він зроблений для старішої версії гри, розділ може працювати неправильно: тоді вимкніть його в «Моїх модах».' : <span className="text-warning">Поверніться до списку редуксів і оберіть, який файл гри він замінює. Без цього незрозуміло, куди ставити розділ.</span>}</p>
+    </div>
   );
 }
 /** Перша сторінка розділу: що тут лежить, а для карти ще й складена з шматків картинка. */

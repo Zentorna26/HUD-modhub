@@ -4,10 +4,13 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, category, CATEGORIES, mb, newer, weaponName, type Mod, type PackInfo } from './api';
 import { bySection, fullName } from './parts';
 import { GlowPanel, useGlow } from './Glow';
+import { kindOfMod } from './kinds';
 import { Preview } from './Preview';
 import { Head, Icon, Modal, Tick, Ticks, type Back } from './ui';
 
 type Say = (m: string, bad?: boolean) => void;
+/** Що міняє мод: зброя або розділ гри. */
+const what = (m: Mod) => kindOfMod(m.places)?.name ?? (m.weapon ? fullName(m.weapon) : category(m.category));
 type Src = { id?: string; path?: string };
 
 /** Встановлення з каталогу або файлу. Повертає елемент із вибором, коли моди конфліктують. */
@@ -99,7 +102,7 @@ export function PackPage({ name, info, items, inst, running, open: go, back }: {
           <header className="flex items-center gap-gutter-sm"><Tick on={all} disabled={!free.length} label={`Вибрати всі: ${s}`} set={(v) => flip(free, v)} /><h2 className="font-headline text-headline-md">{s}</h2><span className="mono">{l.length}</span></header>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md">{l.map((m) => { const on = state(m) === 'on'; return (
             <article key={m.id} className={`card relative flex flex-col overflow-hidden ${pick.has(m.id) || on ? '!border-primary/60 glow' : 'hover:border-primary/50'}`}>
-              <button className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-full h-32" /><span className="flex flex-col gap-gutter-xs p-gutter-md pb-0"><span className="font-headline text-title-md break-words">{m.name}</span><span className="mono">{fullName(m.weapon)} · {mb(m.size)}</span></span></button>
+              <button className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-full h-32" /><span className="flex flex-col gap-gutter-xs p-gutter-md pb-0"><span className="font-headline text-title-md break-words">{m.name}</span><span className="mono">{what(m)} · {mb(m.size)}</span></span></button>
               <footer className="flex items-center justify-between gap-gutter-sm p-gutter-md">{on ? <span className="inline-flex items-center gap-gutter-xs text-primary font-label text-label-sm"><Icon n="check" />Встановлено</span> : <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm"><Tick on={pick.has(m.id)} set={(v) => flip([m.id], v)} label={`Вибрати ${m.name}`} />Вибрати</label>}</footer>
             </article>); })}</div>
         </section>); })}
@@ -144,16 +147,17 @@ export function Catalog({ items, packs, error, loading, inst, running, open: go,
 }
 
 export function ModPage({ back, m, inst, running, say, changed }: { back: Back; m: Mod; inst: Inst; running: boolean; say: Say; changed: () => void }) {
-  const [show, setShow] = useState(!!m.installed);
+  const [show, setShow] = useState(!!m.installed && !m.places);
   const glow = useGlow('mod', m.id, !!m.installed, m.installed ?? '');
-  const tex = Object.keys(m.files).filter((f) => f.includes('/')).map((f) => f.split('/')[1]);
+  const spots = Object.values(m.places ?? {}).map((p) => p.split('|'));
+  const tex = m.places ? [`${spots.length} у ${new Set(spots.map((s) => s[0])).size > 1 ? 'кількох файлах гри' : spots[0]?.[0]}`] : Object.keys(m.files).filter((f) => f.includes('/')).map((f) => f.split('/')[1]);
   return (
     <main className="flex flex-col gap-gutter-lg">
       <Head back={back} title={m.name} text={`${m.pack ? `Пак «${m.pack}». ` : ''}Автор: ${m.author}`} />
       <section className="grid lg:grid-cols-12 gap-gutter-lg items-start">
         <article className="card lg:col-span-8 flex flex-col gap-gutter-md p-gutter-lg min-h-[460px]">
-          <header className="flex items-center justify-between"><h2 className="font-headline text-headline-md">Перегляд</h2>{show && <span className="mono">Крутіть мишею, наближуйте коліщатком</span>}</header>
-          {show ? <><div className="flex min-h-[360px]"><Preview id={m.id} rev={0} load={api.modScene} glow={glow.values} hot={glow.hot} found={glow.setFound} /></div><GlowPanel g={glow} active={m.enabled} running={running} say={say} saved={changed} /></> : <div className="relative flex-1 min-h-[340px] rounded-md overflow-hidden border border-outline-variant/40"><Cover m={m} className="absolute inset-0 w-full h-full" /><button className="btn-2 absolute bottom-4 left-1/2 -translate-x-1/2 !bg-surface-container-high" onClick={() => setShow(true)}><Icon n="box" />Показати у 3D, завантажить {mb(m.size)}</button></div>}
+          <header className="flex items-center justify-between"><h2 className="font-headline text-headline-md">{m.places ? 'Що міняє цей мод' : 'Перегляд'}</h2>{show && <span className="mono">Крутіть мишею, наближуйте коліщатком</span>}</header>
+          {m.places ? <ul className="flex flex-col divide-y divide-outline-variant/40 max-h-[560px] overflow-auto">{spots.map(([f, a, e]) => <li key={f + a + e} className="py-gutter-sm"><span className="block font-label text-label-lg break-all select-text">{e.split('/').pop()}</span><span className="mono break-all">{[f, a, e.split('/').slice(0, -1).join('/')].filter(Boolean).join(' / ')}</span></li>)}</ul> : show ? <><div className="flex min-h-[360px]"><Preview id={m.id} rev={0} load={api.modScene} glow={glow.values} hot={glow.hot} found={glow.setFound} /></div><GlowPanel g={glow} active={m.enabled} running={running} say={say} saved={changed} /></> : <div className="relative flex-1 min-h-[340px] rounded-md overflow-hidden border border-outline-variant/40"><Cover m={m} className="absolute inset-0 w-full h-full" /><button className="btn-2 absolute bottom-4 left-1/2 -translate-x-1/2 !bg-surface-container-high" onClick={() => setShow(true)}><Icon n="box" />Показати у 3D, завантажить {mb(m.size)}</button></div>}
         </article>
         <div className="lg:col-span-4 flex flex-col gap-gutter-lg">
           <article className="card relative flex flex-col gap-gutter-md p-gutter-lg !border-primary/50 glow"><Ticks />
@@ -162,7 +166,7 @@ export function ModPage({ back, m, inst, running, say, changed }: { back: Back; 
             <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && m.enabled && <button className="btn-2" disabled={running || !!inst.busy} onClick={() => api.toggleMod(m.id, false).then(changed).catch((e) => say(String(e), true))}>Вимкнути</button>}</div>
           </article>
           <article className="card flex flex-col gap-gutter-md p-gutter-lg"><h2 className="font-headline text-headline-md">Про мод</h2>{m.description && <p className="whitespace-pre-line break-words">{m.description}</p>}
-            <dl className="grid grid-cols-[92px_minmax(0,1fr)] gap-y-gutter-sm"><dt className="text-outline">Версія</dt><dd>{m.version}</dd><dt className="text-outline">Зброя</dt><dd>{weaponName(m.weapon)}</dd><dt className="text-outline">Гра</dt><dd>GTA V Legacy</dd><dt className="text-outline">Файли</dt><dd className="font-mono text-mono-sm break-all pt-1">{tex.map((t) => <span key={t} className="block">{t}</span>)}</dd><dt className="text-outline">Правила</dt><dd className="text-warning">Кожен сервер має свої. Перевірте, чи дозволено цей мод.</dd></dl></article>
+            <dl className="grid grid-cols-[92px_minmax(0,1fr)] gap-y-gutter-sm"><dt className="text-outline">Версія</dt><dd>{m.version}</dd><dt className="text-outline">{m.places ? 'Розділ' : 'Зброя'}</dt><dd>{what(m)}</dd><dt className="text-outline">Гра</dt><dd>GTA V Legacy</dd><dt className="text-outline">Файли</dt><dd className="font-mono text-mono-sm break-all pt-1">{tex.map((t) => <span key={t} className="block">{t}</span>)}</dd><dt className="text-outline">Правила</dt><dd className="text-warning">Кожен сервер має свої. Перевірте, чи дозволено цей мод.</dd></dl></article>
         </div>
       </section>
     </main>
@@ -182,7 +186,7 @@ export function MyMods({ author, mods, latest, inst, running, say, changed, open
   const bulk = async (l: Mod[], what: 'on' | 'off' | 'remove', ok: string) => { setBusy(true); try { const r = await api.setMods(l.map((m) => m.id), what); say(r.failed.length ? `Не вдалося: ${r.failed.slice(0, 3).join('; ')}` : ok, !!r.failed.length); } catch (e) { say(String(e), true); } setBusy(false); changed(); };
   const row = (m: Mod) => { const up = latest.find((x) => x.id === m.id && newer(x.version, m.version)); return (
     <div key={m.id} className="flex flex-wrap items-center justify-between gap-gutter-md py-gutter-md">
-      <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-24 h-14 rounded-sm border border-outline-variant/60 shrink-0" /><span className="min-w-0"><span className="block font-headline text-title-md break-words">{m.name}</span><span className="mono">{m.pack ? fullName(m.weapon) : `v${m.version} · ${category(m.category)} · ${m.author}`}</span></span></button>
+      <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" onClick={() => go(m.id)}><Cover m={m} className="w-24 h-14 rounded-sm border border-outline-variant/60 shrink-0" /><span className="min-w-0"><span className="block font-headline text-title-md break-words">{m.name}</span><span className="mono">{m.pack || m.places ? what(m) : `v${m.version} · ${category(m.category)} · ${m.author}`}</span></span></button>
       <div className="flex items-center gap-gutter-md">
         {up && <button className="btn-1 !text-label-sm !px-gutter-md" disabled={lock} onClick={() => void inst.run({ id: m.id })}>Оновити до {up.version}</button>}
         <label className="flex items-center gap-gutter-sm cursor-pointer w-28"><input type="checkbox" className="check" disabled={lock} checked={m.enabled} onChange={(e) => { const on = e.target.checked; void act(() => api.toggleMod(m.id, on), `${m.name}: ${on ? 'увімкнено' : 'вимкнено'}`); }} /><span className={m.enabled ? 'text-success' : 'text-outline'}>{m.enabled ? 'Увімкнено' : 'Вимкнено'}</span></label>
@@ -236,7 +240,7 @@ function Bundle({ mods, author, onClose, done }: { mods: Mod[]; author: string; 
         <div className="grid grid-cols-[1fr_1fr_96px] gap-gutter-md"><label className={L}>Назва<input autoFocus className="field" maxLength={60} value={f.name} onChange={set('name')} /></label><label className={L}>Автор<input className="field" maxLength={60} placeholder="Ваш нік" value={f.author} onChange={set('author')} /></label><label className={L}>Версія<input className="field" maxLength={12} value={f.version} onChange={set('version')} /></label></div>
         <label className={L}>Опис<textarea className="field" rows={2} maxLength={2000} value={f.description} onChange={set('description')} /></label>
         <div className="flex items-center justify-between"><span className="font-label text-label-lg">Скіни в паку: {pick.size}</span><button className="btn-2" onClick={() => flip(mods.map((m) => m.id), pick.size < mods.length)}>{pick.size < mods.length ? 'Вибрати всі' : 'Зняти вибір'}</button></div>
-        <div className="flex flex-col max-h-60 overflow-auto rounded-md border border-outline-variant/50 px-gutter-md divide-y divide-outline-variant/30">{mods.map((m) => <label key={m.id} className="flex items-center gap-gutter-md py-gutter-sm cursor-pointer"><Tick on={pick.has(m.id)} set={(v) => flip([m.id], v)} label={m.name} /><span className="min-w-0"><span className="block break-words">{m.name}</span><span className="mono">{weaponName(m.weapon)}{m.pack ? ` · ${m.pack}` : ''}</span></span></label>)}</div>
+        <div className="flex flex-col max-h-60 overflow-auto rounded-md border border-outline-variant/50 px-gutter-md divide-y divide-outline-variant/30">{mods.map((m) => <label key={m.id} className="flex items-center gap-gutter-md py-gutter-sm cursor-pointer"><Tick on={pick.has(m.id)} set={(v) => flip([m.id], v)} label={m.name} /><span className="min-w-0"><span className="block break-words">{m.name}</span><span className="mono">{what(m)}{m.pack ? ` · ${m.pack}` : ''}</span></span></label>)}</div>
         <label className="flex items-start gap-gutter-sm cursor-pointer"><Tick on={mine} set={setMine} label="Підтвердити права" /><span>Це мої скіни, або автор дозволив їх публікувати.</span></label>
         {err && <p role="alert" className="text-error break-words">{err}</p>}
       </div>
