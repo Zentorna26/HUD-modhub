@@ -7,7 +7,7 @@ mod update;
 
 use anyhow::{ensure, Context, Result};
 use base64::Engine;
-use hudplus::{game_running, journal::Journal, layers, project, rpf::Rpf, ydr::Model, ytd::Ytd};
+use hudplus::{game_running, journal::Journal, keys, layers, project, rpf::Rpf, ydr::Model, ytd::Ytd};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -55,6 +55,9 @@ struct App {
     status: Mutex<HashMap<String, Status>>,
     seen: Mutex<HashMap<String, HashMap<PathBuf, SystemTime>>>,
     update: Mutex<update::Progress>,
+    /// "" | search | ready | missing
+    keys: Mutex<&'static str>,
+    key_work: Mutex<()>,
     /// Одночасно архів змінює лише одна операція.
     op: Mutex<()>,
 }
@@ -86,9 +89,7 @@ impl App {
 }
 
 fn open(p: &Path) -> Result<Rpf> {
-    let r = Rpf::open(p)?;
-    if Journal::new(&r.file).recover()? { return Rpf::open(p) }
-    Ok(r)
+    Rpf::open_safe(p)
 }
 fn ytds(r: &Rpf, weapon: &str) -> Result<Vec<(String, Ytd)>> {
     r.entries().iter().filter(|e| scan::belongs(&e.path, weapon)).map(|e| Ok((e.path.clone(), Ytd::parse(&r.read(e)?).with_context(|| e.path.clone())?))).collect()
@@ -115,24 +116,57 @@ fn target(files: &[(String, Ytd)], p: &Path) -> Option<String> {
     }
 }
 
+/// Читає ключі архівів із GTA5.exe один раз, далі бере їх зі свого файлу на цьому ж комп'ютері.
+pub(crate) fn load_keys(app: &AppHandle) {
+    let s = app.state::<App>();
+    let _g = s.key_work.lock().unwrap();
+    if keys::ready() { return }
+    let Some(exe) = s.config.lock().unwrap().game.as_ref().map(|g| g.join("GTA5.exe")) else { return };
+    let show = |x: &'static str| { *s.keys.lock().unwrap() = x; let _ = app.emit("keys", x); };
+    let go = || -> Result<()> {
+        #[cfg(debug_or_test_keys)]
+        {
+            let b = fs::read(env!("HUDPLUS_TEST_KEYS"))?;
+            keys::set(keys::Keys::raw(&b[..32], &b[32..32 + 272 * 101], &b[32 + 272 * 101..]));
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
+        let dir = app.path().app_local_data_dir()?;
+        fs::create_dir_all(&dir)?;
+        let (file, miss) = (dir.join("archive-keys.bin"), dir.join("archive-keys-missing.txt"));
+        if let Some(k) = fs::read(&file).ok().and_then(|b| keys::Keys::from_bytes(&b).ok()) { keys::set(k); return Ok(()) }
+        let m = fs::metadata(&exe)?;
+        // Якщо в цьому самому файлі ключів уже не знайшли, не шукаємо щоразу.
+        let stamp = format!("{} {:?}", m.len(), m.modified()?);
+        ensure!(!fs::read_to_string(&miss).is_ok_and(|t| t == stamp), "ключів немає");
+        show("search");
+        match keys::Keys::extract(&exe) {
+            Ok(b) => { keys::set(keys::Keys::from_bytes(&b)?); let _ = fs::write(&file, b); Ok(()) }
+            Err(e) => { let _ = fs::write(&miss, stamp); Err(e) }
+        }
+    };
+    show(if go().is_ok() { "ready" } else { "missing" });
+}
+
 #[derive(Serialize)]
-struct Boot { update: update::Progress, config: Config, running: bool, status: HashMap<String, Status> }
+struct Boot { keys: &'static str, update: update::Progress, config: Config, running: bool, status: HashMap<String, Status> }
 #[tauri::command(async)]
 fn boot(s: State<App>) -> Boot {
-    Boot { update: s.update.lock().unwrap().clone(), config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
+    Boot { keys: *s.keys.lock().unwrap(), update: s.update.lock().unwrap().clone(), config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
 }
 #[tauri::command(async)]
-fn detect_game(s: State<App>) -> Res<Option<PathBuf>> {
+fn detect_game(app: AppHandle, s: State<App>) -> Res<Option<PathBuf>> {
     let g = scan::find_game();
-    if g.is_some() { say(s.edit(|c| { c.game = g.clone(); Ok(()) }))? }
+    if g.is_some() { say(s.edit(|c| { c.game = g.clone(); Ok(()) }))?; std::thread::spawn(move || load_keys(&app)); }
     Ok(g)
 }
 #[tauri::command(async)]
-fn set_game(s: State<App>, path: PathBuf) -> Res<()> {
-    say((|| { ensure!(scan::is_game(&path), "у цій папці немає GTA5.exe"); s.edit(|c| { c.game = Some(path); Ok(()) }) })())
+fn set_game(app: AppHandle, s: State<App>, path: PathBuf) -> Res<()> {
+    say((|| { ensure!(scan::is_game(&path), "у цій папці немає GTA5.exe"); s.edit(|c| { c.game = Some(path); Ok(()) })?; std::thread::spawn(move || load_keys(&app)); Ok(()) })())
 }
 #[tauri::command(async)]
-fn scan_weapons(path: PathBuf) -> Res<scan::Scan> {
+fn scan_weapons(app: AppHandle, path: PathBuf) -> Res<scan::Scan> {
+    load_keys(&app);
     say(scan::run(&path))
 }
 #[tauri::command(async)]
@@ -349,6 +383,7 @@ fn watch(app: AppHandle) {
         let s = app.state::<App>();
         let running = game_running();
         if was != Some(running) { let _ = app.emit("running", running); was = Some(running) }
+        if matches!(*s.keys.lock().unwrap(), "" | "search") && s.config.lock().unwrap().game.is_some() { continue }
         let list = s.config.lock().unwrap().projects.clone();
         for p in list.iter().filter(|p| p.auto) {
             if let Err(e) = tick(&app, &s, p, since.entry(p.id.clone()).or_insert(start), running) {
@@ -428,6 +463,8 @@ fn main() {
                 w.show()?;
             }
             let h = app.handle().clone();
+            let k = h.clone();
+            std::thread::spawn(move || load_keys(&k));
             let u = h.clone();
             std::thread::spawn(move || { update::cleanup(); run_update(u, true) });
             std::thread::spawn(move || watch(h));

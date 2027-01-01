@@ -93,11 +93,6 @@ fn stage(app: &AppHandle, id: Option<&str>, path: Option<&Path>) -> Result<(Mani
     Ok((m, dir))
 }
 
-/// Число з «patchday8ng», щоб пізніші оновлення гри мали перевагу.
-fn patch(p: &Path) -> u32 {
-    let s = p.to_string_lossy().to_lowercase();
-    s.split("patchday").nth(1).map(|t| t.chars().take_while(char::is_ascii_digit).collect::<String>()).and_then(|t| t.parse().ok()).unwrap_or(0)
-}
 fn locate(c: &Config, m: &Manifest, files: &[PathBuf]) -> Result<PathBuf> {
     let game = c.game.as_ref().context("спершу вкажіть папку гри в налаштуваннях")?;
     if !m.archive.is_empty() {
@@ -111,9 +106,9 @@ fn locate(c: &Config, m: &Manifest, files: &[PathBuf]) -> Result<PathBuf> {
         }
     }
     let mut v: Vec<_> = scan::run(game)?.weapons.into_iter().filter(|w| w.name == m.weapon).map(|w| w.archive).collect();
-    v.sort_by_key(|p| std::cmp::Reverse(patch(p)));
+    v.sort_by_key(|p| std::cmp::Reverse(scan::rank(p)));
     for p in v { if !layers::targets(&open(&p)?, files)?.is_empty() { return Ok(p) } }
-    bail!("не знайшли в грі зброю з цього мода. Можливо, її архів зашифровано: один раз збережіть його через OpenIV")
+    bail!("не знайшли в грі зброю з цього мода")
 }
 
 /// Перераховує архів після зміни списку модів. `extra`: файли мода, який щойно вимкнули або прибрали.
@@ -144,6 +139,7 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
         let (m, staged) = stage(&app, id.as_deref(), path.as_deref())?;
         let files = pack::contents(&staged)?;
         let cfg = s.config.lock().unwrap().clone();
+        crate::load_keys(&app);
         let archive = locate(&cfg, &m, &files)?;
         let r = open(&archive)?;
         let mine = layers::targets(&r, &files)?;
@@ -212,6 +208,7 @@ pub fn mod_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
 pub fn mod_scene(app: AppHandle, s: State<App>, id: String) -> Res<Scene> {
     say((|| {
         let _g = s.op.lock().unwrap();
+        crate::load_keys(&app);
         let c = s.config.lock().unwrap().clone();
         let (m, dir) = match c.mods.iter().find(|m| m.manifest.id == id) { Some(m) => (m.manifest.clone(), root(&app)?.join(&id)), None => stage(&app, Some(&id), None)? };
         let files = pack::contents(&dir)?;

@@ -1,5 +1,5 @@
 //! Читання моделей зброї .ydr для 3D-перегляду. Файл моделі ніколи не змінюється.
-use crate::ytd::pages;
+use crate::{keys::joaat, ytd::pages};
 use anyhow::{bail, ensure, Context, Result};
 use flate2::read::DeflateDecoder;
 use serde::Serialize;
@@ -47,11 +47,6 @@ impl R {
         let s = self.d.get(o..).context("модель пошкоджено")?;
         Ok(String::from_utf8_lossy(&s[..s.iter().take(256).position(|c| *c == 0).context("модель пошкоджено")?]).into_owned())
     }
-}
-fn joaat(s: &str) -> u32 {
-    let mut h = 0u32;
-    for b in s.bytes() { h = h.wrapping_add(b.to_ascii_lowercase() as u32); h = h.wrapping_add(h << 10); h ^= h >> 6; }
-    h = h.wrapping_add(h << 3); h ^= h >> 11; h.wrapping_add(h << 15)
 }
 fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let ([x, y, z, w], [i, j, k, r]) = (a, b);

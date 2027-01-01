@@ -1,5 +1,5 @@
 //! Тести на штучних архівах, без файлів гри.
-use hudplus::{journal::Journal, layers::{compose, forget, targets, Bases}, project, rpf::Rpf, ytd::Ytd};
+use hudplus::{journal::Journal, keys::Keys, layers::{compose, forget, targets, Bases}, project, rpf::Rpf, ytd::Ytd};
 use std::{fs, io::Write, path::{Path, PathBuf}};
 
 fn pad(v: &mut Vec<u8>) { while v.len() % 512 != 0 { v.push(0) } }
@@ -218,4 +218,123 @@ fn mods_as_layers() {
     while j.rollback_last().unwrap().is_some() {}
     forget(&f);
     assert!(fs::read(&f).unwrap() == start);
+}
+
+/// Власний шифр для тестів: раунди лише переставляють і замінюють байти, тому їх можна обернути.
+struct Fake { ng: Vec<u8>, tables: Vec<u8>, perm: Vec<[u8; 256]> }
+fn fake() -> Fake {
+    let mut x = 0x1234_5678_9abc_def1u64;
+    let mut rnd = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) as usize };
+    let ng = (0..272 * 101).map(|_| rnd() as u8).collect();
+    let (mut tables, mut perm) = (vec![], vec![]);
+    for _ in 0..17 {
+        for i in 0..16 {
+            let mut p: [u8; 256] = std::array::from_fn(|k| k as u8);
+            for k in (1..256).rev() { p.swap(k, rnd() % (k + 1)) }
+            // Байт i потрапляє у свою позицію i % 4 всередині слова.
+            for v in p { tables.extend(((v as u32) << (8 * (i % 4))).to_le_bytes()) }
+            perm.push(p);
+        }
+    }
+    Fake { ng, tables, perm }
+}
+impl Fake {
+    fn lock(&self, b: &mut [u8], name: &str, len: u32) {
+        let k = (rage_rpf::crypto::cipher::jenkins_hash(name).wrapping_add(len).wrapping_add(61) % 101) as usize * 272;
+        for x in b.chunks_exact_mut(16) {
+            for r in (0..17).rev() {
+                let mut o = [0u8; 16];
+                for w in 0..4 {
+                    for c in 0..4 {
+                        let i = if (2..16).contains(&r) { c * 4 + (w + 4 - c) % 4 } else { w * 4 + c };
+                        // Позиція байта в слові: i % 4. У середніх раундах це теж перестановка.
+                        let v = x[w * 4 + i % 4] ^ self.ng[k + r * 16 + w * 4 + i % 4];
+                        o[i] = self.perm[r * 16 + i].iter().position(|p| *p == v).unwrap() as u8;
+                    }
+                }
+                x.copy_from_slice(&o);
+            }
+        }
+    }
+    fn archive(&self, mut a: Vec<u8>, name: &str) -> Vec<u8> {
+        let u = |o: usize| u32::from_le_bytes(a[o..o + 4].try_into().unwrap()) as usize;
+        let (n, l, len) = (u(4) * 16, u(8), a.len() as u32);
+        a[12..16].copy_from_slice(&0x0FEF_FFFFu32.to_le_bytes());
+        self.lock(&mut a[16..16 + n], name, len);
+        self.lock(&mut a[16 + n..16 + n + l], name, len);
+        a
+    }
+}
+
+#[test]
+fn encrypted_archives() {
+    let k = fake();
+    // Незалежна реалізація має розшифрувати те саме.
+    let plain: Vec<u8> = (0..80).collect();
+    let mut c = plain.clone();
+    k.lock(&mut c, "dlc.rpf", 77);
+    let d = dir("ng-keys");
+    fs::write(d.join("gtav_aes_key.dat"), [7; 32]).unwrap();
+    fs::write(d.join("gtav_ng_key.dat"), &k.ng).unwrap();
+    fs::write(d.join("gtav_ng_decrypt_tables.dat"), &k.tables).unwrap();
+    let other = rage_rpf::GtaKeys::load_from_path(&d).unwrap();
+    assert_eq!(rage_rpf::crypto::cipher::decrypt_ng(&c, &other, "dlc.rpf", 77), plain);
+
+    let inner = k.archive(weapons(), "weapons.rpf");
+    let locked = k.archive(rpf(&[("weapons.rpf", inner.clone()), ("setup2.xml", b"<x/>".to_vec())]), "dlc.rpf");
+    let d = dir("ng");
+    let f = d.join("dlc.rpf");
+    fs::write(&f, &locked).unwrap();
+    if !hudplus::keys::ready() { assert!(Rpf::open(&f).is_err()) }
+    hudplus::keys::set(Keys::raw(&[7; 32], &k.ng, &k.tables));
+    assert!(Rpf::open(&f.join("weapons.rpf")).unwrap().encrypted());
+    cycle(&d, &f, &f.join("weapons.rpf"));
+
+    // Обрив на кожному кроці, зокрема посеред запису змісту.
+    let r = Rpf::open(&f.join("weapons.rpf")).unwrap();
+    let plan = r.plan(&[("w_gun.ytd".into(), ytd("w_gun_tint", 3))]).unwrap();
+    for stop in 0..plan.len() {
+        assert!(Journal::new(&f).commit_until("t", &plan, stop).is_err());
+        let mut torn = fs::read(&f).unwrap();
+        torn[12..40].fill(0xEE);
+        fs::write(&f, torn).unwrap();
+        // Пошкодили саме те, що покриває журнал, лише якщо зміст уже мав записатися.
+        if stop + 1 < plan.len() || plan[stop].offset != 0 { fs::write(&f, { let mut t = fs::read(&f).unwrap(); t[12..40].copy_from_slice(&locked[12..40]); t }).unwrap() }
+        assert!(Rpf::open_safe(&f.join("weapons.rpf")).is_ok());
+        assert!(fs::read(&f).unwrap() == locked, "збій на кроці {stop}");
+    }
+
+    // Після зміни обидва рівні відкриті, інші файли ті самі, сторонній код це теж читає.
+    Rpf::open(&f.join("weapons.rpf")).unwrap().replace("t", &[("w_gun.ytd".into(), ytd("w_gun_tint", 3))]).unwrap();
+    let r = Rpf::open(&f.join("weapons.rpf")).unwrap();
+    assert!(!r.encrypted());
+    assert_eq!(r.read(r.find("w_other.ytd").unwrap()).unwrap(), ytd("w_other", 7));
+    Journal::new(&f).rollback_last().unwrap();
+    assert!(fs::read(&f).unwrap() == locked);
+
+    // Перейменований архів не розшифрується, але й не зламається.
+    let g = d.join("copy.rpf");
+    fs::write(&g, &locked).unwrap();
+    assert!(Rpf::open(&g).is_err());
+}
+
+#[test]
+fn keys_found_by_hash() {
+    let k = fake();
+    let h = |b: &[u8]| -> [u8; 20] { use sha1::Digest; sha1::Sha1::digest(b).into() };
+    let aes = [9u8; 32].map(|x| x ^ 0x5A);
+    let kh: Vec<_> = k.ng.chunks(272).map(h).collect();
+    let th: Vec<_> = k.tables.chunks(1024).map(h).collect();
+    for shift in [0, 3] {
+        let mut exe = vec![0u8; 300_000 + shift];
+        exe.extend(aes);
+        exe.extend(vec![0xCC; 4000]);
+        // Таблиці в іншому порядку та з проміжками.
+        for c in k.tables.chunks(1024).rev() { exe.extend(c); exe.extend([1; 8]) }
+        for c in k.ng.chunks(272) { exe.extend(c) }
+        let got = Keys::find(&exe, &h(&aes), &kh, &th).unwrap();
+        assert!(got[32..32 + k.ng.len()] == k.ng[..] && got[32 + k.ng.len()..] == k.tables[..]);
+    }
+    assert!(Keys::find(&vec![1; 100_000], &h(&aes), &kh, &th).is_none());
+    assert!(Keys::from_bytes(&vec![0; hudplus::keys::SIZE]).is_err());
 }

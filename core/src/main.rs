@@ -15,12 +15,7 @@ const HELP: &str = "HUD+ ядро 0.1
 <архів> може бути вкладеним: ...\\patchday8ng\\dlc.rpf\\x64\\models\\cdimages\\weapons.rpf";
 
 fn open(p: &Path) -> Result<Rpf> {
-    let r = Rpf::open(p)?;
-    if Journal::new(&r.file).recover()? {
-        println!("Попередній запис було перервано. Архів повернуто до цілого стану.");
-        return Rpf::open(p);
-    }
-    Ok(r)
+    Rpf::open_safe(p)
 }
 
 fn apply(archive: &Path, files: &[PathBuf]) -> Result<bool> {

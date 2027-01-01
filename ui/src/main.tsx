@@ -7,7 +7,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, shortPath, weaponName, type Config, type Project, type Status, type Update, type Weapon, type Mod } from './api';
+import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod } from './api';
 import { Catalog, ModPage, MyMods, useInstall } from './Mods';
 import { ProjectScreen } from './Project';
 import './style.css';
@@ -21,6 +21,7 @@ function App() {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [update, setUpdate] = useState<Update>({ phase: '', version: '', percent: 0, text: '' });
+  const [keys, setKeys] = useState<Keys>('');
   const [page, setPage] = useState('catalog');
   const [cat, setCat] = useState<{ items: Mod[]; error: string | null }>({ items: [], error: null });
   const [catBusy, setCatBusy] = useState(true);
@@ -31,7 +32,7 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const max = useMaximized();
   const say = useCallback((m: string, bad = false) => { clearTimeout(timer.current); setToast({ m, bad }); timer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 3500); }, []);
-  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); setUpdate(b.update); }).catch((e) => say(String(e), true)); }, [say]);
+  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); setUpdate(b.update); setKeys(b.keys); }).catch((e) => say(String(e), true)); }, [say]);
   const refresh = useCallback(() => {
     setCatBusy(true);
     api.catalog().then(setCat).catch((e) => say(String(e), true)).finally(() => setCatBusy(false));
@@ -43,7 +44,7 @@ function App() {
   const inst = useInstall(say, refresh);
   useEffect(() => {
     reload();
-    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload))];
+    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
     return () => off.forEach((o) => void o.then((f) => f()));
   }, [reload]);
   useEffect(() => { scroller.current?.scrollTo(0, 0); }, [page]);
@@ -82,7 +83,7 @@ function App() {
         {page === 'catalog' ? <Catalog items={items} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} retry={refresh} />
           : page === 'mods' ? <MyMods mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : mod ? <ModPage key={mod.id} m={mod} inst={inst} running={running} say={say} changed={refresh} />
-          : page === 'settings' ? <Settings config={config} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
@@ -122,6 +123,7 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
+  const [older, setOlder] = useState(false);
   const [w, setW] = useState<Weapon | null>(null);
   const [name, setName] = useState('');
   const scan = useCallback(async (path: string) => {
@@ -132,16 +134,17 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   useEffect(() => { void (async () => { const g = config.game ?? (await api.detectGame().catch(() => null)); if (g) await scan(g); })(); }, [config.game, scan]);
   const pick = async () => { const f = await open({ filters: [{ name: 'Архів GTA V', extensions: ['rpf'] }] }); if (f) await scan(f); };
   const make = async () => { if (!w) return; setBusy('Дістаємо текстури…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
-  const shown = list.filter((x) => (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
+  const shown = list.filter((x) => (older || x.main) && (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <Modal title="Новий проєкт" onClose={onClose}>
       <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Зброя або архів, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
       <div className="flex-1 min-h-[220px] max-h-[340px] overflow-auto flex flex-col gap-gutter-xs pr-gutter-xs">
         {busy ? <p className="m-auto text-on-surface-variant">{busy}</p> : shown.map((x) => { const on = x === w; return (
-          <button key={x.name + x.archive} aria-pressed={on} onClick={() => { setW(x); if (!name) setName(`Скін ${weaponName(x.name)}`); }} className={`flex items-center justify-between gap-gutter-md px-gutter-md py-gutter-sm rounded-md border text-left ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg">{weaponName(x.name)}</span><span className="mono text-right">{shortPath(x.archive)}</span></button>); })}
+          <button key={x.name + x.archive} aria-pressed={on} onClick={() => { setW(x); if (!name) setName(`Скін ${weaponName(x.name)}`); }} className={`flex items-center justify-between gap-gutter-md px-gutter-md py-gutter-sm rounded-md border text-left ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg">{weaponName(x.name)}{!x.main && <span className="text-outline font-body"> · старіший</span>}</span><span className="mono text-right">{shortPath(x.archive)}</span></button>); })}
         {!busy && !shown.length && <p className="m-auto text-center text-on-surface-variant max-w-sm">{list.length ? 'Такої зброї не знайдено.' : 'Виберіть архів .rpf зі зброєю або вкажіть папку гри в налаштуваннях.'}</p>}
       </div>
-      {!!locked && !busy && <p className="text-body-sm text-on-surface-variant">Пропущено архівів: {locked}. Їхній зміст зашифровано, тож спершу збережіть їх через OpenIV.</p>}
+      {!busy && list.some((x) => !x.main) && <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm text-on-surface-variant"><input type="checkbox" className="check" checked={older} onChange={(e) => setOlder(e.target.checked)} />Показати старіші архіви. Гра зазвичай бере зброю з найновішого, тож потрібні вони рідко.</label>}
+      {!!locked && !busy && <p className="text-body-sm text-on-surface-variant">Не вдалося прочитати архівів: {locked}. Якщо вашої зброї немає в списку, один раз збережіть її архів через OpenIV.</p>}
       <label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва проєкту<input className="field" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
       {err && <p role="alert" className="text-error break-words">{err}</p>}
       <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!w || !name.trim() || !!busy} onClick={make}>Створити</button></div>
@@ -149,7 +152,7 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   );
 }
 
-function Settings({ config, update, reload, say }: { config: Config; update: Update; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+function Settings({ config, keys, update, reload, say }: { config: Config; keys: Keys; update: Update; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const detect = () => api.detectGame().then((g) => { say(g ? 'Гру знайдено' : 'Не знайшли GTA V. Виберіть папку вручну.', !g); reload(); }).catch((e) => say(String(e), true));
   const pick = async () => { const d = await open({ directory: true }); if (d) api.setGame(d).then(() => { say('Папку гри збережено'); reload(); }).catch((e) => say(String(e), true)); };
   return (
@@ -159,6 +162,7 @@ function Settings({ config, update, reload, say }: { config: Config; update: Upd
         <div className="flex items-center justify-between"><h2 className="font-headline text-headline-md">Папка гри</h2><span className={`font-mono text-mono-sm ${config.game ? 'text-success' : 'text-warning'}`}>{config.game ? 'GTA5.exe знайдено' : 'Не вказано'}</span></div>
         <p className="field font-mono !text-mono-md select-text break-all min-h-[40px]">{config.game ?? 'Grand Theft Auto V'}</p>
         <div className="flex gap-gutter-sm"><button className="btn-2" onClick={detect}><Icon n="radar" />Знайти автоматично</button><button className="btn-2" onClick={pick}><Icon n="folder" />Вибрати папку</button></div>
+        {config.game && <p className={`text-body-sm ${keys === 'missing' ? 'text-warning' : 'text-on-surface-variant'}`}>{keys === 'ready' ? 'Зашифровані архіви гри: HUD+ їх відкриває.' : keys === 'missing' ? 'Зашифровані архіви гри відкрити не вдалося: у вашому GTA5.exe не знайдено ключів. Працюють архіви, які вже зберігали через OpenIV.' : 'Вчимося читати архіви вашої гри. Це робиться один раз.'}</p>}
       </section>
       <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-lg max-w-3xl">
         <div className="min-w-0"><h2 className="font-headline text-headline-md">Оновлення</h2><p className="text-on-surface-variant">Версія {version}. {update.phase === 'checking' ? 'Перевіряємо…' : update.phase === 'none' ? 'У вас найновіша.' : update.phase === 'offline' ? 'Не вдалося перевірити: немає зв\'язку з GitHub або реліз недоступний.' : update.phase === 'error' ? `Версію ${update.version} не встановлено.` : 'HUD+ перевіряє їх під час кожного запуску.'}</p></div>

@@ -1,5 +1,6 @@
 //! Ядро HUD+ ModHub.
 pub mod journal;
+pub mod keys;
 pub mod layers;
 pub mod project;
 pub mod rpf;

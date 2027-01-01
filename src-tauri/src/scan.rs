@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 pub struct Weapon {
     pub name: String,
     pub archive: PathBuf,
+    /// Найновіший архів із цією зброєю: саме його показує гра.
+    pub main: bool,
 }
 #[derive(Serialize)]
 pub struct Scan {
     pub weapons: Vec<Weapon>,
-    /// Архіви, які Rockstar зашифрував: їх треба один раз зберегти через OpenIV.
+    /// Архіви, зміст яких прочитати не вдалося.
     pub locked: usize,
 }
 
@@ -33,13 +35,15 @@ fn weapons(r: &Rpf, archive: &Path, out: &mut Vec<Weapon>) {
     let mut names: Vec<_> = r.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".ytd")).map(|e| base(&e.path)).filter(|b| b.starts_with("w_") && !b.contains("_mag")).collect();
     names.sort();
     names.dedup();
-    out.extend(names.into_iter().map(|name| Weapon { name, archive: archive.to_path_buf() }));
+    out.extend(names.into_iter().map(|name| Weapon { name, archive: archive.to_path_buf(), main: false }));
 }
 
 pub fn archive(p: &Path, s: &mut Scan) {
     let Ok(r) = Rpf::open(p) else { s.locked += 1; return };
     weapons(&r, p, &mut s.weapons);
-    for e in r.inner() {
+    // У зашифрованих архівах гри зброя лежить лише у файлах на кшталт weapons.rpf, решту не відкриваємо.
+    let all = !r.encrypted();
+    for e in r.inner().filter(|e| all || e.path.to_lowercase().contains("weapon")) {
         let q = p.join(&e.path);
         match Rpf::open(&q) {
             Ok(i) => weapons(&i, &q, &mut s.weapons),
@@ -57,6 +61,7 @@ pub fn run(root: &Path) -> Result<Scan> {
             Rpf::open(root)?;
             bail!("у цьому архіві немає текстур зброї");
         }
+        s.weapons.iter_mut().for_each(|w| w.main = true);
         return Ok(s);
     }
     let mut files = vec![root.join("update/update.rpf")];
@@ -72,8 +77,16 @@ pub fn run(root: &Path) -> Result<Scan> {
     for f in files.iter().filter(|f| f.is_file()) {
         archive(f, &mut s);
     }
-    s.weapons.sort_by(|a, b| a.name.cmp(&b.name).then(a.archive.cmp(&b.archive)));
+    s.weapons.sort_by(|a, b| a.name.cmp(&b.name).then(rank(&b.archive).cmp(&rank(&a.archive))).then(a.archive.cmp(&b.archive)));
+    for i in 0..s.weapons.len() { s.weapons[i].main = i == 0 || s.weapons[i].name != s.weapons[i - 1].name }
     Ok(s)
+}
+
+/// Пізніші оновлення гри перекривають попередні: patchday > інші DLC > основні архіви.
+pub fn rank(p: &Path) -> u32 {
+    let s = p.to_string_lossy().to_lowercase();
+    let n = s.split("patchday").nth(1).map(|t| t.chars().take_while(char::is_ascii_digit).collect::<String>()).and_then(|t| t.parse::<u32>().ok());
+    n.map_or(s.contains("dlcpacks") as u32, |n| n + 2)
 }
 
 pub fn find_game() -> Option<PathBuf> {

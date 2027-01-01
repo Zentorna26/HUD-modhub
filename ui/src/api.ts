@@ -7,14 +7,15 @@ export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' 
 export type Config = { game: string | null; projects: Project[]; author: string | null };
 export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; files: Record<string, string> };
 export type Draft = { name: string; author: string; version: string; category: string; description: string; textures: string[]; cover: string | null };
-export type Weapon = { name: string; archive: string };
+export type Weapon = { name: string; archive: string; main: boolean };
+export type Keys = '' | 'search' | 'ready' | 'missing';
 export type Slot = { texture: string; width: number; height: number; inside: string[]; file: boolean };
 export type View = { slots: Slot[]; whole: string[]; changes: { id: number; label: string }[] };
 export type Mesh = { positions: number[]; normals: number[]; uvs: number[]; indices: number[]; diffuse: string | null; normal: string | null };
 export type Scene = { parts: { model: { meshes: Mesh[] }; at: [number, number, number] }[]; textures: Record<string, string> };
 
 export const api = {
-  boot: () => invoke<{ update: Update; config: Config; running: boolean; status: Record<string, Status> }>('boot'),
+  boot: () => invoke<{ keys: Keys; update: Update; config: Config; running: boolean; status: Record<string, Status> }>('boot'),
   checkUpdate: () => invoke<void>('check_update'),
   detectGame: () => invoke<string | null>('detect_game'),
   setGame: (path: string) => invoke<void>('set_game', { path }),

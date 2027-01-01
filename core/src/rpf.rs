@@ -1,6 +1,7 @@
-//! RPF7 без шифрування змісту (OPEN або NONE): такі архіви лишає після збереження OpenIV.
+//! RPF7. Зміст може бути відкритим (OPEN, NONE) або зашифрованим (NG, AES).
+//! Після зміни зашифрований архів стає OPEN, так само як після збереження в OpenIV.
 //! Підтримує вкладені архіви: dlc.rpf/x64/models/cdimages/weapons.rpf/файл.ytd
-use crate::journal::{Journal, Patch};
+use crate::{journal::{Journal, Patch}, keys};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 const BLOCK: u64 = 512;
 const DIR: u32 = 0x7FFF_FF00;
 const OPEN: u32 = 0x4E45_504F;
+const AES: u32 = 0x0FFF_FFF9;
+const NG: u32 = 0x0FEF_FFFF;
 const RSC7: &[u8; 4] = b"RSC7";
 const MAX_RES: usize = 0xFF_FFFF;
 
@@ -41,6 +44,9 @@ struct Level {
     base: u64,
     toc_end: u64,
     entries: Vec<Entry>,
+    enc: u32,
+    /// Розшифровані заголовок і зміст.
+    toc: Vec<u8>,
 }
 
 pub struct Rpf {
@@ -57,13 +63,22 @@ fn read_at(f: &mut File, off: u64, len: usize) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-fn level(f: &mut File, base: u64, limit: u64) -> Result<Level> {
+fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
     let h = read_at(f, base, 16)?;
     ensure!(&h[..4] == b"7FPR", "це не архів GTA V (RPF7)");
     let (n, names_len, enc) = (u32at(&h, 4) as usize, u32at(&h, 8) as usize, u32at(&h, 12));
-    ensure!(enc == OPEN || enc == 0, "зміст архіву зашифровано Rockstar. Відкрийте його в OpenIV у режимі редагування та замініть будь-який файл, після цього HUD+ зможе з ним працювати");
     ensure!(n > 0 && (n as u64) * 16 + names_len as u64 <= limit, "пошкоджений зміст архіву");
-    let toc = read_at(f, base + 16, n * 16 + names_len)?;
+    let mut toc = read_at(f, base + 16, n * 16 + names_len)?;
+    match enc {
+        0 | OPEN => {}
+        NG | AES => {
+            let (rows, names) = toc.split_at_mut(n * 16);
+            keys::with(|k| for p in [rows, names] { if enc == NG { k.ng(p, file, limit as u32) } else { k.aes(p) } })
+                .context("зміст архіву зашифровано, а ключі з GTA5.exe ще не прочитано. Вкажіть папку гри в налаштуваннях або один раз збережіть архів через OpenIV")?;
+            ensure!(u32at(&toc, 4) == DIR, "не вдалося розшифрувати зміст архіву. Якщо файл перейменовано, поверніть йому початкову назву");
+        }
+        _ => bail!("невідомий тип шифрування архіву"),
+    }
     let (rows, names) = toc.split_at(n * 16);
     let name = |o: usize| -> Result<String> {
         let s = names.get(o..).context("пошкоджена назва")?;
@@ -107,10 +122,18 @@ fn level(f: &mut File, base: u64, limit: u64) -> Result<Level> {
             }
         }
     }
-    Ok(Level { base, toc_end: up(16 + toc.len() as u64), entries })
+    let mut whole = h;
+    whole[12..16].copy_from_slice(&OPEN.to_le_bytes());
+    whole.extend_from_slice(&toc);
+    Ok(Level { base, toc_end: up(whole.len() as u64), entries, enc, toc: whole })
 }
 
 impl Rpf {
+    /// Спершу завершує відкат, якщо попередній запис перервало, бо зміст міг лишитися нечитабельним.
+    pub fn open_safe(path: &Path) -> Result<Self> {
+        if let Some(f) = path.ancestors().find(|p| p.is_file()) { Journal::new(f).recover()?; }
+        Self::open(path)
+    }
     /// Відкриває архів. У шляху можуть бути вкладені архіви.
     pub fn open(path: &Path) -> Result<Self> {
         let mut file = PathBuf::new();
@@ -120,7 +143,8 @@ impl Rpf {
         }
         let mut f = File::open(&file).with_context(|| format!("не знайдено {}", file.display()))?;
         let len = f.metadata()?.len();
-        let mut levels = vec![level(&mut f, 0, len)?];
+        let name = |p: &str| p.rsplit('/').next().unwrap_or_default().to_string();
+        let mut levels = vec![level(&mut f, 0, len, &name(&file.file_name().unwrap_or_default().to_string_lossy()))?];
         let (mut chain, mut cur) = (vec![], String::new());
         for part in rest {
             if !cur.is_empty() { cur.push('/') }
@@ -131,12 +155,17 @@ impl Rpf {
             let Kind::Bin { plain, .. } = e.kind else { bail!("{cur} не є архівом") };
             ensure!(e.size == plain as u64, "вкладений архів стиснуто, такий формат не підтримується");
             let (i, base, size) = (e.index, l.base + e.off, e.size);
-            levels.push(level(&mut f, base, size)?);
+            let n = name(&e.path);
+            levels.push(level(&mut f, base, size, &n)?);
             chain.push(i);
             cur.clear();
         }
         ensure!(cur.is_empty(), "у архіві немає вкладеного архіву {cur}");
         Ok(Self { file, levels, chain })
+    }
+    /// Чи був зміст цього архіву або його обгортки зашифрований.
+    pub fn encrypted(&self) -> bool {
+        self.levels.iter().any(|l| l.enc != OPEN && l.enc != 0)
     }
     pub fn entries(&self) -> &[Entry] {
         &self.levels.last().unwrap().entries
@@ -189,6 +218,8 @@ impl Rpf {
             Some(i) => { let e = &self.levels[last - 1].entries[*i]; (e.size, Some(e)) }
             None => (file_len, None),
         };
+        // Окремі файли в AES-архіві після зміни типу стали б нечитабельними для гри.
+        ensure!(!self.levels.iter().any(|l| l.enc == AES && l.entries.iter().any(|e| matches!(e.kind, Kind::Bin { enc, .. } if enc != 0))), "цей старий тип архіву HUD+ змінювати не вміє");
         ensure!(self.levels.len() <= 2, "глибше одного вкладеного архіву запис поки не підтримується");
         let total: u64 = items.iter().map(|(_, d)| up(d.len() as u64)).sum();
         let (mut data, mut rows) = (vec![], vec![]);
@@ -204,7 +235,7 @@ impl Rpf {
             ensure!(at / BLOCK < 0x7F_FFFF, "архів завеликий (понад 4 ГБ)");
             let mut padded = d.clone();
             padded.resize(up(d.len() as u64) as usize, 0);
-            let old = std::fs::File::open(&self.file).map_err(Into::into).and_then(|mut f| read_at(&mut f, lv.base + 16 + e.index as u64 * 16, 16))?;
+            let old = &lv.toc[16 + e.index * 16..][..16];
             let q = u64::from_le_bytes(old[..8].try_into().unwrap());
             let nq = (q & 0xFFFF) | (d.len() as u64) << 16 | (at / BLOCK) << 40 | 1 << 63;
             let mut row = nq.to_le_bytes().to_vec();
@@ -232,7 +263,7 @@ impl Rpf {
             }
             ensure!(new_off / BLOCK < 0x7F_FFFF, "архів завеликий (понад 4 ГБ)");
             let ro = outer.base + 16 + p.index as u64 * 16;
-            let old = read_at(&mut File::open(&self.file)?, ro, 16)?;
+            let old = outer.toc[16 + p.index * 16..][..16].to_vec();
             let q = u64::from_le_bytes(old[..8].try_into().unwrap());
             let mut row = ((q & 0xFF_FFFF_FFFF) | (new_off / BLOCK) << 40).to_le_bytes().to_vec();
             row.extend_from_slice(&(grown as u32).to_le_bytes());
@@ -240,8 +271,16 @@ impl Rpf {
             outer_row = Some(Patch { offset: ro, data: row });
         }
         out.extend(data.into_iter().map(|(o, data)| Patch { offset: base + o, data }));
-        out.extend(rows.into_iter().map(|(i, data)| Patch { offset: base + 16 + i * 16, data }));
-        out.extend(outer_row);
+        let inner = rows.into_iter().map(|(i, data)| Patch { offset: base + 16 + i * 16, data });
+        // Якщо зміст був зашифрований, записуємо його весь відкритим.
+        let commit = |l: &Level, at: u64, rows: Vec<Patch>| -> Vec<Patch> {
+            if l.enc == OPEN || l.enc == 0 { return rows }
+            let mut toc = l.toc.clone();
+            for p in rows { let o = (p.offset - at) as usize; toc[o..o + p.data.len()].copy_from_slice(&p.data) }
+            vec![Patch { offset: at, data: toc }]
+        };
+        out.extend(commit(lv, base, inner.collect()));
+        if last > 0 { out.extend(commit(&self.levels[last - 1], self.levels[last - 1].base, outer_row.into_iter().collect())) }
         Ok(out)
     }
     pub fn replace(&self, label: &str, items: &[(String, Vec<u8>)]) -> Result<u32> {
