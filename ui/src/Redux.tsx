@@ -3,9 +3,10 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex } from './api';
-import type { useInstall } from './Mods';
+import { ManyButton, Picked, type useInstall } from './Mods';
+import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
 import { Preview, type Shoot } from './Preview';
-import { Head, Icon, Modal, Ticks } from './ui';
+import { Head, Icon, Modal, Tick, Ticks, type Back } from './ui';
 
 type Say = (m: string, bad?: boolean) => void;
 const PLACE: Record<Redux['place'], string> = { library: 'У бібліотеці', game: 'Стоїть у грі', live: 'Файл гри' };
@@ -58,7 +59,7 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
       setHover(free.current && (t === 'enter' || t === 'over'));
       if (t !== 'drop' || !free.current) return;
       const all = e.payload.type === 'drop' ? e.payload.paths : [];
-      const mods = all.filter((p) => /\.hudmod$/i.test(p)), packs = all.filter((p) => !/\.hudmod$/i.test(p));
+      const mods = all.filter((p) => /\.hud(mod|pack)$/i.test(p)), packs = all.filter((p) => !/\.hud(mod|pack)$/i.test(p));
       if (packs.length) { go('reduxes'); void take.current(packs); } else if (mods.length) give.current(mods[0]);
     });
     return () => { void off.then((f) => f()); };
@@ -92,7 +93,7 @@ function Actions({ r, red, running }: { r: Redux; red: Red; running: boolean }) 
   if (red.busy === r.id) return <button className="btn-1 !text-label-sm" disabled>Зачекайте…</button>;
   if (r.problem || r.place === 'live') return null;
   if (r.place === 'game') return <button className="btn-2" disabled={lock} title={tip} onClick={() => void red.uninstall(r)}><Icon n="history" />Прибрати з гри</button>;
-  return r.options.length ? <button className="btn-1 !text-label-sm" disabled={lock || !r.target} title={r.target ? tip : 'Спершу оберіть файл гри'} onClick={() => void red.install(r)}><Icon n="download" />Встановити в гру</button> : null;
+  return r.options.length ? <button className="btn-1 !text-label-sm" disabled={lock || !r.target} title={r.target ? tip : 'Спершу оберіть файл гри'} onClick={() => void red.install(r)}><Icon n="download" />Встановити весь файл</button> : null;
 }
 function Target({ r, red }: { r: Redux; red: Red }) {
   if (r.place !== 'library' || r.options.length < 2) return <span className="mono break-all">{r.target || 'Скіни звідси ставляться в гру окремо'}</span>;
@@ -123,7 +124,7 @@ type Item = { archive: string; path: string; size: number };
 type Tab = 'guns' | 'tex' | 'files';
 const MAX = 200;
 
-export function ReduxScreen({ r, red, inst, running, say, changed, project }: { r: Redux; red: Red; inst: ReturnType<typeof useInstall>; running: boolean; say: Say; changed: () => void; project: (id: string) => void }) {
+export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, project }: { back: Back; r: Redux; red: Red; inst: ReturnType<typeof useInstall>; running: boolean; say: Say; changed: () => void; project: (id: string) => void }) {
   const [x, setX] = useState<Index | null>(null);
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<Tab>('guns');
@@ -135,12 +136,15 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
   const [undo, setUndo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [every, setEvery] = useState(false);
-  const [step, setStep] = useState(0);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [shut, setShut] = useState<Set<string>>(new Set(['Обвіси']));
+  // Обвіси вибраної зброї, які ставити й показувати разом із нею.
+  const [off, setOff] = useState<Set<string>>(new Set());
   const shoot = useRef<Shoot | null>(null);
   const fail = useCallback((e: unknown) => say(String(e), true), [say]);
   const lock = busy || !!red.busy || (r.place !== 'library' && running);
   useEffect(() => {
-    api.reduxIndex(r.id).then((i) => { setX(i); setTab((t) => (t === 'guns' && !i.weapons.length ? 'tex' : t)); setGun((g) => g ?? i.weapons[0] ?? null); }).catch((e) => setErr(String(e)));
+    api.reduxIndex(r.id).then((i) => { setX(i); setTab((t) => (t === 'guns' && !i.weapons.length ? 'tex' : t)); setGun((g) => g ?? i.weapons.find((w) => !isPart(w.name)) ?? i.weapons[0] ?? null); }).catch((e) => setErr(String(e)));
   }, [r.id, r.place]);
   useEffect(() => { api.reduxChanges(r.id).then(setChanges).catch(() => {}); }, [r.id, r.place, rev]);
 
@@ -149,7 +153,7 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
   const nTex = useMemo(() => items.filter(isTex).length, [items]);
   const needle = q.trim().toLowerCase();
   const found = useMemo(() => items.filter((i) => isTex(i) === (tab === 'tex') && `${i.archive}/${i.path}`.toLowerCase().includes(needle)), [items, tab, needle]);
-  const guns = (x?.weapons ?? []).filter((g) => `${g.name} ${weaponName(g.name)} ${x!.archives[g.archive]} ${g.dir}`.toLowerCase().includes(needle));
+  const guns = (x?.weapons ?? []).filter((g) => `${g.name} ${fullName(g.name)} ${x!.archives[g.archive]} ${g.dir}`.toLowerCase().includes(needle));
 
   const change = async (i: Item, w: { texture?: string; from?: string; text?: string }) => {
     setBusy(true);
@@ -163,23 +167,44 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
   };
   // Один і той самий ствол у різних папках пака: це варіанти, тому всі разом не поставити.
   const twins = new Set(x?.weapons.map((g) => g.name)).size !== x?.weapons.length;
-  const title = (g: Gun) => `${weaponName(g.name)}${g.dir && twins ? ` (${fileName(g.dir)})` : ''}`;
-  const make = (g: Gun, cover: string | null) => api.reduxMod(r.id, x!.archives[g.archive], g.dir, g.name, `${r.name}: ${title(g)}`, cover);
-  const put = async (g: Gun, only: boolean) => { setBusy(true); try { const f = await make(g, shoot.current?.() ?? null); await (only ? inst.addFile(f) : inst.run({ path: f })); } catch (e) { fail(e); } setBusy(false); };
-  const putAll = async () => {
+  const title = (g: Gun) => `${fullName(g.name)}${g.dir && twins ? ` (${fileName(g.dir)})` : ''}`;
+  const key = (g: Gun) => `${g.archive}|${g.dir}|${g.name}`;
+  /** Обвіси й варіанти оздоблення з того самого місця пака. */
+  const partsOf = (g: Gun) => (x?.weapons ?? []).filter((p) => p !== g && p.archive === g.archive && p.dir === g.dir && boneOf(g.name, p.name));
+  const parts = gun ? partsOf(gun) : [];
+  const chosen = parts.filter((p) => !off.has(p.name));
+  const put = async (list: Gun[], on: boolean) => {
     setEvery(false); setBusy(true);
-    let n = 0; const bad: string[] = [];
-    for (const g of x!.weapons) { setStep(n + bad.length + 1); try { await api.install({ path: await make(g, null) }, 'top'); n += 1; } catch { bad.push(weaponName(g.name)); } }
-    setBusy(false); setStep(0); changed();
-    say(bad.length ? `Встановлено: ${n}. Не вдалося: ${bad.slice(0, 4).join(', ')}${bad.length > 4 ? ` та ще ${bad.length - 4}` : ''}` : `Встановлено скінів: ${n}`, !!bad.length);
+    try {
+      const src = [];
+      for (const g of list) src.push({ path: await api.reduxMod(r.id, x!.archives[g.archive], g.dir, g.name, title(g), g === gun ? (shoot.current?.() ?? null) : null) });
+      await inst.many(src, on);
+      setPicked(new Set());
+      changed();
+    } catch (e) { fail(e); }
+    setBusy(false);
   };
+  const flip = (ids: string[], on: boolean) => setPicked((p) => { const n = new Set(p); for (const i of ids) if (on) n.add(i); else n.delete(i); return n; });
   const chip = (k: Tab, t: string, n: number) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${tab === k ? 'bg-primary-container border-primary/60 text-on-primary-container' : 'bg-surface-container-high/80 border-outline-variant text-on-surface-variant hover:border-primary/50'}`}>{t} ({n})</button>;
   const line = (key: string, on: boolean, go: () => void, a: ReactNode, b: string) => <button key={key} aria-pressed={on} onClick={go} className={`flex flex-col items-start px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-all">{a}</span><span className="mono break-all">{b}</span></button>;
-  const scene = useCallback((id: string) => { const [a, d, w] = id.split('|'); return api.reduxScene(r.id, a, d, w); }, [r.id]);
+  const scene = useCallback((id: string) => { const [a, d, w, e] = id.split('|'); return api.reduxScene(r.id, a, d, w, e ? e.split(',').map((v) => v.split(':') as [string, string]) : []); }, [r.id]);
+  // На одному кріпленні показуємо один обвіс, а камуфляжі не накладаємо.
+  const worn = new Map<string, string>();
+  for (const p of chosen) { const b = boneOf(gun!.name, p.name)!; if (b !== 'gun_root' && !worn.has(b)) worn.set(b, p.name); }
+  const look = gun ? `${x!.archives[gun.archive]}|${gun.dir}|${gun.name}|${[...worn].map(([b, n]) => `${n}:${b}`).join(',')}` : '';
+  // Варіанти й обвіси, чия зброя теж у паку, не засмічують список: вони видні в самій зброї.
+  const nested = new Set((x?.weapons ?? []).filter((g) => !isPart(g.name)).flatMap((g) => partsOf(g)).filter((p) => !p.name.startsWith('w_at_')).map(key));
+  const listed = needle ? guns : guns.filter((g) => !nested.has(key(g)));
+  const canPut = r.place === 'library';
+  const row = (g: Gun) => { const n = isPart(g.name) ? 0 : partsOf(g).length, on = gun && key(g) === key(gun); return (
+    <div key={key(g)} className={`flex items-center rounded-md border min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}>
+      {canPut && <span className="pl-gutter-md flex"><Tick on={picked.has(key(g))} set={(v) => flip([key(g)], v)} label={`Вибрати ${title(g)}`} /></span>}
+      <button aria-pressed={!!on} onClick={() => { setGun(g); setOff(new Set()); }} className="flex-1 min-w-0 flex flex-col items-start px-gutter-md py-gutter-sm text-left"><span className="font-label text-label-lg break-words max-w-full">{isPart(g.name) ? weaponName(g.name) : title(g)}</span><span className="mono break-all">{[isPart(g.name) ? g.name.replace(/^w_(at_)?/, '') : g.dir && !twins ? g.dir : '', n ? `обвісів: ${n}` : ''].filter(Boolean).join(' · ') || (g.model ? 'модель і текстури' : 'текстури')}</span></button>
+    </div>); };
 
   return (
     <main className="flex flex-col gap-gutter-lg">
-      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="REDUX" note={PLACE[r.place].toUpperCase()} title={r.name} text={`${r.file}, ${mb(r.size)}${r.target ? `. Місце в грі: ${r.target}` : ''}`} /><div className="flex flex-wrap gap-gutter-sm">{r.place === 'library' && !twins && (x?.weapons.length ?? 0) > 1 && <button className="btn-2" disabled={busy || running || !!inst.busy || !!red.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => setEvery(true)}><Icon n="layers" />{step ? `Ставимо ${step} із ${x!.weapons.length}` : `Поставити всі скіни (${x!.weapons.length})`}</button>}<Actions r={r} red={red} running={running} /></div></section>
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head back={leave} title={r.name} text={`${PLACE[r.place]}. ${r.file}, ${mb(r.size)}${r.target ? `. Місце в грі: ${r.target}` : ''}`} /><div className="flex flex-wrap gap-gutter-sm">{canPut && !twins && (x?.weapons.length ?? 0) > 1 && <button className="btn-2" disabled={busy || running || !!inst.busy || !!red.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => setEvery(true)}><Icon n="layers" />{`Поставити всі скіни (${x!.weapons.length})`}</button>}<Actions r={r} red={red} running={running} /></div></section>
       {r.problem && <p className="card !border-warning/50 p-gutter-md">{PROBLEM[r.problem]}</p>}
       {err ? <p role="alert" className="card !border-error/50 p-gutter-lg text-error break-words">{err}</p> : !x ? <p className="py-section text-center text-on-surface-variant">Розбираємо на файли…</p> : (
         <>
@@ -190,7 +215,11 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
           {!!x.locked.length && <section role="alert" className="card !border-warning/50 flex flex-col gap-gutter-xs p-gutter-md"><h2 className="font-label text-label-lg text-warning">Не вдалося прочитати вкладених архівів: {x.locked.length}</h2>{x.locked.slice(0, 6).map((l) => <p key={l.path} className="text-body-sm break-words select-text"><span className="mono">{l.path}</span>: {l.why}</p>)}</section>}
           <section className="grid lg:grid-cols-12 gap-gutter-lg items-start">
             <article className="card lg:col-span-4 flex flex-col gap-gutter-xs p-gutter-md h-[620px] overflow-y-auto">
-              {tab === 'guns' ? guns.map((g) => line(`${g.archive}|${g.dir}|${g.name}`, g === gun, () => setGun(g), weaponName(g.name), [x.archives[g.archive], g.dir].filter(Boolean).join(' / ') || r.file))
+              {tab === 'guns' ? bySection(listed, (g) => g.name).map(([t, l], _, all) => { const open = !!needle || all.length === 1 || !shut.has(t), ids = l.map(key); return (
+                <section key={t} className="flex flex-col gap-gutter-xs pb-gutter-sm">
+                  <header className="flex items-center gap-gutter-sm py-gutter-xs">{canPut && <span className="pl-gutter-md flex"><Tick on={ids.every((i) => picked.has(i))} set={(v) => flip(ids, v)} label={`Вибрати всі: ${t}`} /></span>}<button aria-expanded={open} className="flex-1 flex items-center justify-between gap-gutter-sm text-left px-gutter-xs" onClick={() => setShut((v) => { const n = new Set(v); if (!n.delete(t)) n.add(t); return n; })}><span className="font-headline text-title-md">{t} <span className="mono">{l.length}</span></span><Icon n="down" className={`text-headline-md text-outline transition-transform ${open ? '' : '-rotate-90'}`} /></button></header>
+                  {open && l.map(row)}
+                </section>); })
                 : found.slice(0, MAX).map((i) => line(`${i.archive}|${i.path}`, item?.path === i.path && item.archive === i.archive, () => setItem(i), fileName(i.path), `${i.archive || i.path} · ${mb(i.size)}`))}
               {tab !== 'guns' && found.length > MAX && <p className="p-gutter-sm text-body-sm text-on-surface-variant">Показано {MAX} із {found.length}. Уточніть пошук.</p>}
               {!(tab === 'guns' ? guns : found).length && <p className="m-auto p-gutter-md text-center text-on-surface-variant">{needle ? 'Нічого не знайдено.' : tab === 'guns' ? 'Текстур зброї тут немає.' : 'Таких файлів немає.'}</p>}
@@ -199,9 +228,10 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
               {tab === 'guns' ? (gun ? <>
                 <header className="flex flex-wrap items-center justify-between gap-gutter-md"><h2 className="font-headline text-headline-md">{title(gun)}</h2><div className="flex flex-wrap gap-gutter-sm">
                   {gun.files.some((f) => /\.ytd$/i.test(f)) && <button className="btn-2" disabled={busy} onClick={() => void skin(gun)}><Icon n="add" />Зробити свій скін</button>}
-                  {r.place === 'library' && <><button className="btn-2" disabled={busy || !!inst.busy} title="Зберегти вимкненим, без змін у грі" onClick={() => void put(gun, true)}><Icon n="library" />В «Мої моди»</button><button className="btn-1 !text-label-sm" disabled={busy || running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void put(gun, false)}><Icon n="download" />Поставити скін</button></>}</div></header>
-                {gun.model && r.place === 'library' && <p className="text-body-sm text-on-surface-variant">У паку є власна модель цієї зброї, вона встановиться разом із текстурами.</p>}
-                <div className="h-[360px] flex"><Preview id={`${x.archives[gun.archive]}|${gun.dir}|${gun.name}`} rev={rev} load={scene} shoot={shoot} /></div>
+                  {canPut && <><button className="btn-2" disabled={busy || !!inst.busy} title="Зберегти вимкненим, без змін у грі" onClick={() => void put([gun, ...chosen], false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={busy ? 0 : 1} running={running} text={!chosen.length ? 'Поставити скін' : chosen.length === parts.length ? 'Поставити все на зброю' : `Поставити вибране (${chosen.length + 1})`} go={() => void put([gun, ...chosen], true)} /></>}</div></header>
+                {!!parts.length && <fieldset className="flex flex-col gap-gutter-sm"><legend className="text-body-sm text-on-surface-variant pb-gutter-sm">У паку є й обвіси для цієї зброї. Зніміть ті, які не потрібні.</legend><div className="flex flex-wrap gap-gutter-sm">{parts.map((p) => { const on = !off.has(p.name); return <label key={p.name} title={p.name} className={`inline-flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-full border cursor-pointer text-body-sm ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/60 text-on-surface-variant'}`}><Tick on={on} set={(v) => setOff((o) => { const n = new Set(o); if (v) n.delete(p.name); else n.add(p.name); return n; })} label={weaponName(p.name)} />{weaponName(p.name).replace(`${weaponName(gun.name)}: `, '')}</label>; })}</div></fieldset>}
+                {isPart(gun.name) && !!usersOf(gun.name).length && <p className="text-body-sm text-on-surface-variant">Цей обвіс спільний для: {usersOf(gun.name).map(weaponName).join(', ')}.</p>}
+                <div className="h-[360px] flex"><Preview id={look} rev={rev} load={scene} shoot={shoot} /></div>
                 {[...gun.files].sort((a, b) => +/\.ydr$/i.test(a) - +/\.ydr$/i.test(b)).map((f) => <Textures key={f} r={r} i={{ archive: x.archives[gun.archive], path: f, size: 0 }} rev={rev} lock={lock} change={change} say={say} />)}
               </> : <Empty t="Виберіть зброю зі списку." />)
                 : item && isTex(item) === (tab === 'tex') ? (tab === 'tex' ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
@@ -215,7 +245,8 @@ export function ReduxScreen({ r, red, inst, running, say, changed, project }: { 
           </section>
         </>
       )}
-      {every && <Modal title="Поставити всі скіни?" onClose={() => setEvery(false)}><p>HUD+ поставить у гру скінів: {x!.weapons.length}. Кожен стане окремим модом у «Моїх модах», тож будь-який можна буде вимкнути.</p><p className="text-on-surface-variant">Якщо на цю зброю вже стоїть інший мод, видно буде новий.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setEvery(false)}>Скасувати</button><button className="btn-1" onClick={() => void putAll()}>Поставити всі</button></div></Modal>}
+      <Picked n={picked.size} clear={() => setPicked(new Set())}><button className="btn-2" disabled={busy || !!inst.busy} onClick={() => void put(x!.weapons.filter((g) => picked.has(key(g))), false)}><Icon n="library" />В «Мої моди»</button><ManyButton inst={inst} n={busy ? 0 : picked.size} running={running} text={`Поставити вибрані (${picked.size})`} go={() => void put(x!.weapons.filter((g) => picked.has(key(g))), true)} /></Picked>
+      {every && <Modal title="Поставити всі скіни?" onClose={() => setEvery(false)}><p>HUD+ поставить у гру скінів: {x!.weapons.length}. Вони з'являться в «Моїх модах» одним паком, і будь-який можна буде вимкнути.</p><p className="text-on-surface-variant">Якщо на цю зброю вже стоїть інший мод, видно буде новий.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setEvery(false)}>Скасувати</button><button className="btn-1" onClick={() => void put(x!.weapons, true)}>Поставити всі</button></div></Modal>}
       {undo && <Modal title="Повернути все?" onClose={() => setUndo(false)}><p>Буде скасовано змін: {changes.length}, разом зі змінами модів і проєктів у цьому файлі. Він стане таким, яким HUD+ його отримав.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={() => void back(true)}>Повернути все</button></div></Modal>}
     </main>
   );

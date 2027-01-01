@@ -1,10 +1,10 @@
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, fileName, role, shortPath, weaponName, type Project, type Status, type View } from './api';
+import { api, fileName, role, shortPath, type Project, type Status, type View } from './api';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
-import { Head, Icon, Modal, Ticks } from './ui';
+import { Head, Icon, Modal, Ticks, type Back } from './ui';
 
 const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Пауза' };
 const TONE: Record<Status['phase'], string> = {
@@ -12,7 +12,7 @@ const TONE: Record<Status['phase'], string> = {
   waiting: 'bg-warning/10 border-warning/50 text-warning', error: 'bg-error/10 border-error/50 text-error', paused: 'bg-surface-container-high border-outline-variant text-on-surface-variant',
 };
 
-export function ProjectScreen({ p, status, author, running, reload, say }: { p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+export function ProjectScreen({ p, status, author, running, reload, say, back }: { back: Back; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [view, setView] = useState<View | null>(null);
   const [rev, setRev] = useState(0);
   const [drop, setDrop] = useState(false);
@@ -54,7 +54,7 @@ export function ProjectScreen({ p, status, author, running, reload, say }: { p: 
   return (
     <main className="flex flex-col gap-gutter-lg">
       <section className="grid lg:grid-cols-12 gap-gutter-lg items-stretch">
-        <div className="lg:col-span-5"><Head over={weaponName(p.weapon).toUpperCase()} note={p.auto ? 'AUTO-SYNC ON' : 'AUTO-SYNC OFF'} title={p.name} text="Збережіть текстуру в папку проєкту або перетягніть у це вікно. Решту зробить HUD+." /></div>
+        <div className="lg:col-span-5"><Head back={back} title={p.name} text="Збережіть текстуру в папку проєкту або перетягніть у це вікно. Решту зробить HUD+." /></div>
         <article aria-live="polite" className="card relative lg:col-span-7 flex flex-col justify-between gap-gutter-md p-gutter-lg">
           <Ticks />
           <header className="flex items-start justify-between gap-gutter-md">

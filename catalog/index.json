@@ -15,9 +15,10 @@
    "textures/w_ar_carbinerifle_dpal.png": "4e1c551f7dc88138a948186ea82b2a3e5838f786603ed2dad5763a4a2cbda696",
    "textures/w_ar_carbinerifle_mag2.png": "7209cffe06ea2d606b6edeccce2c9188460766255c5c4e80ae37112a2d466549"
   },
+  "pack": "HUD+ Originals",
   "file": "carbon-pulse-1.0.0.hudmod",
-  "sha256": "5673ba4be376e1c222015eee5c9921aa89cabc292ef4ebc912e1af61da5729de",
-  "size": 5769096
+  "sha256": "ddcf060fe9eb0792d4eb156be1fcda4a24cca12dee5e583d682bea75643b33b8",
+  "size": 5769114
  },
  {
   "format": 1,
@@ -34,9 +35,10 @@
    "textures/w_pi_revolver_dpal.png": "4e1c551f7dc88138a948186ea82b2a3e5838f786603ed2dad5763a4a2cbda696",
    "textures/w_pi_revolver.png": "e07d712f6a9f1211a3bc123a371950ca075218ee59dcafa167f2a64689c6ddd7"
   },
+  "pack": "HUD+ Originals",
   "file": "royal-gold-1.0.0.hudmod",
-  "sha256": "bacea4ced0ad6ebbd6a4854420605044c2d15918139f84b44caf5a255808025a",
-  "size": 1403732
+  "sha256": "dbf39d61a9daffa905e9c0b7d10aabdb998cbc90ba0da8f7da9e1c61e3ee054c",
+  "size": 1403750
  },
  {
   "format": 1,
@@ -57,8 +59,9 @@
    "textures/w_ar_specialcarbine_s.png": "eb56ed3f364c5d01ccbb1a0c974d9430d8d365ef2c81628400152d1bc61cfa3d",
    "textures/w_ar_specialcarbine_tint.png": "9473d63a26a8bd8db0bad85dbfe23d91e402c34a94855310b8536d0a164ca8db"
   },
+  "pack": "HUD+ Originals",
   "file": "winter-solstice-1.0.0.hudmod",
-  "sha256": "79d8c46cf51b85cc19c51836dc1ffb0ee2e7e9524ba061bc7ea157d821374a61",
-  "size": 13294095
+  "sha256": "1a828c5383677b4df148302511f99e328f23b2ccbe803370624ee44f24876edb",
+  "size": 13294115
  }
 ]

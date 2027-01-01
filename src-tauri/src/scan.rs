@@ -10,6 +10,8 @@ pub struct Weapon {
     pub archive: PathBuf,
     /// Найновіший архів із цією зброєю: саме його показує гра.
     pub main: bool,
+    /// Чи є окремі текстури .ytd, тобто чи можна зробити проєкт.
+    pub skin: bool,
 }
 #[derive(Serialize)]
 pub struct Scan {
@@ -42,15 +44,15 @@ pub fn part(entry: &str, weapon: &str) -> bool {
 pub fn gun(entry: &str) -> Option<String> {
     let b = base(entry);
     let b = if let Some(m) = b.strip_suffix(".ydr") { m.trim_end_matches("_hi").to_string() } else if entry.to_lowercase().ends_with(".ytd") { b } else { return None };
-    let mag = b.rsplit_once("_mag").is_some_and(|(_, d)| d.chars().all(|c| c.is_ascii_digit()));
+    let mag = b.rsplit_once("_mag").is_some_and(|(_, d)| d.starts_with(|c: char| c.is_ascii_digit()) && d.split('_').count() <= 2);
     (b.starts_with("w_") && !mag).then_some(b)
 }
 
 fn weapons(r: &Rpf, archive: &Path, out: &mut Vec<Weapon>) {
-    let mut names: Vec<_> = r.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".ytd")).map(|e| base(&e.path)).filter(|b| b.starts_with("w_") && !b.contains("_mag")).collect();
+    let mut names: Vec<_> = r.entries().iter().filter_map(|e| gun(&e.path)).collect();
     names.sort();
     names.dedup();
-    out.extend(names.into_iter().map(|name| Weapon { name, archive: archive.to_path_buf(), main: false }));
+    out.extend(names.into_iter().map(|name| Weapon { skin: r.entries().iter().any(|e| belongs(&e.path, &name)), name, archive: archive.to_path_buf(), main: false }));
 }
 
 pub fn archive(p: &Path, s: &mut Scan) {

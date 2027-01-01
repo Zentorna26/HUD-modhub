@@ -21,6 +21,9 @@ pub struct Manifest {
     pub weapon: String,
     /// Архів від папки гри, у якому автор перевіряв мод.
     pub archive: String,
+    /// Назва пака, до якого належить скін. Порожньо — мод сам по собі.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pack: String,
     /// Шлях у пакеті → SHA-256.
     pub files: BTreeMap<String, String>,
 }
@@ -40,6 +43,7 @@ impl Manifest {
         ensure!(self.format == 1, "мод створено новішою версією HUD+. Оновіть програму");
         ensure!((3..=64).contains(&self.id.len()) && self.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "неправильний id мода");
         ensure!(clean(&self.name, 80) && clean(&self.author, 60), "у мода має бути назва й автор");
+        ensure!(self.pack.is_empty() || clean(&self.pack, 60), "неправильна назва пака");
         ensure!(self.description.chars().count() <= 2000, "опис задовгий");
         ensure!(crate::update::numbers(&self.version).is_some(), "версія мода має бути як 1.0.0");
         ensure!(CATEGORIES.contains(&self.category.as_str()), "невідома категорія мода");
@@ -118,6 +122,58 @@ pub fn write(mut m: Manifest, files: &[PathBuf], cover: Option<Vec<u8>>, to: &Pa
     fs::rename(tmp, to)?;
     Ok(m)
 }
+/// Опис пака в каталозі та у файлі .hudpack.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Info {
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+}
+impl Info {
+    pub fn check(&self) -> Result<()> {
+        ensure!(clean(&self.name, 60) && clean(&self.author, 60), "у пака має бути назва й автор");
+        ensure!(self.description.chars().count() <= 2000 && crate::update::numbers(&self.version).is_some(), "неправильний опис або версія пака");
+        Ok(())
+    }
+}
+/// .hudpack — ZIP із pack.json та готовими .hudmod у папці skins.
+pub fn bundle(info: &Info, mods: &[PathBuf], to: &Path) -> Result<()> {
+    info.check()?;
+    let tmp = to.with_extension("part");
+    let mut z = zip::ZipWriter::new(fs::File::create(&tmp)?);
+    // Скіни всередині вже стиснуто.
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    z.start_file("pack.json", o)?;
+    z.write_all(&serde_json::to_vec_pretty(info)?)?;
+    for f in mods { z.start_file(format!("skins/{}", f.file_name().unwrap().to_string_lossy()), o)?; std::io::copy(&mut fs::File::open(f)?, &mut z)?; }
+    z.finish()?.sync_all()?;
+    Ok(fs::rename(tmp, to)?)
+}
+/// Дістає скіни з .hudpack у порожню папку. Кожен потім перевіряється як звичайний мод.
+pub fn unbundle(file: &Path, dir: &Path) -> Result<(Info, Vec<PathBuf>)> {
+    let mut z = zip::ZipArchive::new(fs::File::open(file).context("не вдалося відкрити пак")?).context("це не пак HUD+")?;
+    let mut b = vec![];
+    z.by_name("pack.json").context("це не пак HUD+: немає pack.json")?.take(1 << 20).read_to_end(&mut b)?;
+    let info: Info = serde_json::from_slice(&b).context("pack.json пошкоджено")?;
+    info.check()?;
+    ensure!(z.len() <= 501, "у паку забагато скінів");
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir)?;
+    let (mut out, mut left) = (vec![], 4u64 << 30);
+    for i in 0..z.len() {
+        let f = z.by_index(i)?;
+        if f.name() == "pack.json" || f.is_dir() { continue }
+        let n = f.name().strip_prefix("skins/").filter(|n| n.to_lowercase().ends_with(".hudmod") && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))).with_context(|| format!("у паку є зайвий файл: {}", f.name()))?.to_string();
+        let to = dir.join(n);
+        let k = std::io::copy(&mut f.take(left.min(MAX) + 1), &mut fs::File::create(&to)?)?;
+        ensure!(k <= left.min(MAX), "пак завеликий");
+        left -= k;
+        out.push(to);
+    }
+    ensure!(!out.is_empty(), "у паку немає скінів");
+    Ok((info, out))
+}
 /// Файли мода на диску: текстури, .ytd та .ydr.
 pub fn contents(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).context("файли мода зникли з диска. Встановіть його знову")?.filter_map(|e| Some(e.ok()?.path())).filter(|p| ["png", "ytd", "ydr"].contains(&crate::ext(p).as_str())).collect();
@@ -133,6 +189,20 @@ mod tests {
     fn names() {
         for ok in ["cover.jpg", "textures/w_ar_x_tint.png", "files/w_ar_x+hi.ytd", "files/w_ar_x_hi.ydr"] { assert!(allowed(ok), "{ok}") }
         for bad in ["a.png", "textures/../x.png", "textures/a/b.png", "files/x.exe", "files/x.dll", "scripts/x.ytd", "/x.png", "textures/C:x.png", "textures/.png", "files\\x.ytd", "textures/x.png.exe"] { assert!(!allowed(bad), "{bad}") }
+    }
+    #[test]
+    fn packs() {
+        let d = std::env::temp_dir().join(format!("hudbundle-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a-1.0.0.hudmod"), b"x").unwrap();
+        let i = Info { name: "Пак".into(), author: "Я".into(), version: "1.0.0".into(), description: String::new() };
+        bundle(&i, &[d.join("a-1.0.0.hudmod")], &d.join("p.hudpack")).unwrap();
+        let (j, v) = unbundle(&d.join("p.hudpack"), &d.join("o")).unwrap();
+        assert!(j.name == "Пак" && v.len() == 1 && fs::read(&v[0]).unwrap() == b"x");
+        fs::write(d.join("evil.exe"), b"MZ").unwrap();
+        bundle(&i, &[d.join("evil.exe")], &d.join("q.hudpack")).unwrap();
+        assert!(unbundle(&d.join("q.hudpack"), &d.join("o")).is_err());
+        fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn round_trip_and_tampering() {

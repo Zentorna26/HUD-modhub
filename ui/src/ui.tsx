@@ -1,3 +1,5 @@
+import back from '@material-symbols/svg-400/outlined/arrow_back.svg?raw';
+import down from '@material-symbols/svg-400/outlined/keyboard_arrow_down.svg?raw';
 import add from '@material-symbols/svg-400/outlined/add.svg?raw';
 import box from '@material-symbols/svg-400/outlined/deployed_code.svg?raw';
 import check from '@material-symbols/svg-400/outlined/check_circle.svg?raw';
@@ -17,7 +19,7 @@ import warning from '@material-symbols/svg-400/outlined/warning.svg?raw';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-const ICONS = { add, box, download, check, close, delete: deleteI, folder, history, layers, library, radar, search, settings, sync, upload, warning };
+const ICONS = { add, back, down, box, download, check, close, delete: deleteI, folder, history, layers, library, radar, search, settings, sync, upload, warning };
 export type IconName = keyof typeof ICONS;
 export const Icon = ({ n, className = 'text-title-md' }: { n: IconName; className?: string }) => (
   <span aria-hidden className={`inline-block shrink-0 w-[1.15em] h-[1.15em] [&>svg]:w-full [&>svg]:h-full [&>svg]:fill-current ${className}`} dangerouslySetInnerHTML={{ __html: ICONS[n] }} />
@@ -35,10 +37,11 @@ export const Logo = () => (
   </span>
 );
 
-export const Head = ({ over, note, title, text }: { over: string; note: string; title: string; text: string }) => (
+/** Розділ пишемо над назвою, а на вкладених сторінках там кнопка «Назад». */
+export const Head = ({ over, note, title, text, back }: { over?: string; note?: string; title: string; text: string; back?: { to: string; go: () => void } }) => (
   <div className="flex flex-col justify-center gap-gutter-xs min-w-0">
-    <div className="flex items-center gap-gutter-sm"><span className="font-mono text-mono-sm text-primary">{over}</span><span className="text-outline">/</span><span className="mono">{note}</span></div>
-    <h1 className="font-display text-display-lg text-balance break-words">{title}</h1>
+    {back ? <button className="btn-2 self-start mb-gutter-xs" title="Назад (Esc або бічна кнопка миші)" onClick={back.go}><Icon n="back" />{back.to}</button> : <div className="flex items-center gap-gutter-sm"><span className="font-mono text-mono-sm text-primary">{over}</span><span className="text-outline">/</span><span className="mono">{note}</span></div>}
+    <h1 className={`font-display break-words ${title.length > 42 ? 'text-headline-lg' : 'text-display-lg text-balance'}`}>{title}</h1>
     <p className="text-on-surface-variant max-w-prose text-pretty">{text}</p>
   </div>
 );
@@ -56,6 +59,12 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     </dialog>
   );
 }
+
+export type Back = { to: string; go: () => void };
+/** Картка-перемикач з прапорцем. */
+export const Tick = ({ on, set, label, disabled }: { on: boolean; set: (v: boolean) => void; label: string; disabled?: boolean }) => (
+  <input type="checkbox" className="check shrink-0" aria-label={label} checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} />
+);
 
 /** true, коли вікно розгорнуте на весь екран: тоді кути прямі. */
 export function useMaximized() {

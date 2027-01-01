@@ -268,7 +268,7 @@ fn data_url(im: image::RgbaImage) -> Result<String> {
 }
 /// Модель і текстури. Спершу шукаємо в `own` (файли на диску), далі в архівах по порядку.
 /// Поруч з архівом вказано папку в ньому, якій віддаємо перевагу. Другий архів — звичайна гра.
-fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf]) -> Result<Scene> {
+fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf], extra: &[(String, String)]) -> Result<Scene> {
     let load = |n: String| -> Result<Option<(Model, Ytd)>> {
         let both = |b: Vec<u8>| Ok(Some((Model::parse(&b)?, Ytd::parse(&b)?)));
         if let Some(f) = own.iter().find(|f| f.file_name().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&n))) { return both(fs::read(f)?) }
@@ -283,9 +283,21 @@ fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf]) -> Result<Scen
     let clip = body.0.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
     let mut list = vec![(body, [0.0; 3])];
     if let (Some(at), Ok(Some(m))) = (clip, load(format!("{weapon}_mag1.ydr"))) { list.push((m, at)) }
+    // Обвіси: точка кріплення на зброї має збігтися з точкою на самому обвісі.
+    for (name, bone) in extra {
+        let bones = &list[0].0 .0.bones;
+        let Some(at) = bones.iter().find(|b| b.name.eq_ignore_ascii_case(bone)).map(|b| b.position) else { continue };
+        let Ok(Some(m)) = load(format!("{name}_hi.ydr")).and_then(|m| if m.is_some() { Ok(m) } else { load(format!("{name}.ydr")) }) else { continue };
+        let own = m.0.bones.iter().find(|b| b.name.to_uppercase().starts_with("AAP")).map_or([0.0; 3], |b| b.position);
+        list.push((m, [at[0] - own[0], at[1] - own[1], at[2] - own[2]]));
+    }
     // Кожен наступний набір використовуємо, лише якщо в попередніх текстури немає.
     let mut sets: Vec<Vec<Ytd>> = vec![own.iter().filter(|f| ext(f) == "ytd").map(|f| Ytd::parse(&fs::read(f)?)).collect::<Result<_>>()?];
-    for (r, _) in from { sets.push(ytds(r, weapon)?.into_iter().map(|x| x.1).collect()) }
+    for (r, _) in from { 
+        let mut v: Vec<Ytd> = ytds(r, weapon)?.into_iter().map(|x| x.1).collect();
+        for (n, _) in extra { v.extend(ytds(r, n)?.into_iter().map(|x| x.1)) }
+        sets.push(v);
+    }
     let pick = |s: &[Ytd], k: &str| s.iter().flat_map(|y| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0));
     let odd = |s: &[Ytd], k: &str| s.iter().any(|y| y.unknown.iter().any(|n| n.eq_ignore_ascii_case(k)));
     let (mut textures, mut parts) = (HashMap::new(), vec![]);
@@ -331,7 +343,7 @@ fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf]) -> Result<Scen
 }
 #[tauri::command(async)]
 fn project_scene(s: State<App>, id: String) -> Res<Scene> {
-    say((|| { let p = s.project(&id)?; let _g = s.op.lock().unwrap(); scene_of(&[(&open(&p.archive)?, "")], &p.weapon, &project::files(&p.dir)?) })())
+    say((|| { let p = s.project(&id)?; let _g = s.op.lock().unwrap(); scene_of(&[(&open(&p.archive)?, "")], &p.weapon, &project::files(&p.dir)?, &[]) })())
 }
 
 fn copy_in(from: &Path, to: &Path) -> Result<()> {
@@ -543,7 +555,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

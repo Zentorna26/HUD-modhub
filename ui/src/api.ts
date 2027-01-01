@@ -5,9 +5,11 @@ export type Status = { phase: Phase; text: string; lines: string[] };
 export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
 export type Config = { game: string | null; projects: Project[]; author: string | null };
-export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; files: Record<string, string> };
+export type Mod = { id: string; name: string; author: string; version: string; category: string; description: string; weapon: string; size: number; cover: string | null; installed: string | null; enabled: boolean; pack?: string; files: Record<string, string> };
+export type PackInfo = { name: string; author: string; version: string; description: string };
+export type Many = { done: number; failed: string[] };
 export type Draft = { name: string; author: string; version: string; category: string; description: string; textures: string[]; cover: string | null };
-export type Weapon = { name: string; archive: string; main: boolean };
+export type Weapon = { name: string; archive: string; main: boolean; skin: boolean };
 export type Keys = '' | 'search' | 'ready' | 'offline' | 'missing';
 export type Slot = { texture: string; width: number; height: number; inside: string[]; file: boolean };
 export type View = { slots: Slot[]; whole: string[]; changes: { id: number; label: string }[] };
@@ -31,7 +33,7 @@ export const api = {
   view: (id: string) => invoke<View>('project_view', { id }),
   scene: (id: string) => invoke<Scene>('project_scene', { id }),
   add: (id: string, paths: string[], texture?: string) => invoke<string[]>('add_files', { id, paths, texture: texture ?? null }),
-  catalog: () => invoke<{ items: Mod[]; error: string | null }>('catalog'),
+  catalog: () => invoke<{ items: Mod[]; packs: PackInfo[]; error: string | null }>('catalog'),
   mods: () => invoke<Mod[]>('mods'),
   install: (src: { id?: string; path?: string }, order?: 'top' | 'bottom') => invoke<{ name: string; conflicts: string[]; missing: string[] }>('mod_install', { id: src.id ?? null, path: src.path ?? null, order: order ?? null }),
   addMod: (src: { id?: string; path?: string }) => invoke<string>('mod_add', { id: src.id ?? null, path: src.path ?? null }),
@@ -49,8 +51,11 @@ export const api = {
   reduxChanges: (id: string) => invoke<Change[]>('redux_changes', { id }),
   reduxUndo: (id: string, all: boolean) => invoke<number>('redux_undo', { id, all }),
   reduxProject: (id: string, archive: string, weapon: string, name: string) => invoke<Project>('redux_project', { id, archive, weapon, name }),
-  reduxScene: (id: string, archive: string, dir: string, weapon: string) => invoke<Scene>('redux_scene', { id, archive, dir, weapon }),
+  reduxScene: (id: string, archive: string, dir: string, weapon: string, extra: [string, string][]) => invoke<Scene>('redux_scene', { id, archive, dir, weapon, extra }),
   reduxMod: (id: string, archive: string, dir: string, weapon: string, title: string, cover: string | null) => invoke<string>('redux_mod', { id, archive, dir, weapon, title, cover }),
+  put: (items: { id?: string; path?: string }[], on: boolean) => invoke<Many>('mods_put', { items: items.map((i) => ({ id: i.id ?? null, path: i.path ?? null })), on }),
+  setMods: (ids: string[], action: 'on' | 'off' | 'remove') => invoke<Many>('mods_set', { ids, action }),
+  packMods: (ids: string[], info: PackInfo, to: string) => invoke<number>('mods_pack', { ids, info, to }),
   toggleMod: (id: string, on: boolean) => invoke<void>('mod_toggle', { id, on }),
   removeMod: (id: string) => invoke<void>('mod_remove', { id }),
   modScene: (id: string) => invoke<Scene>('mod_scene', { id }),
@@ -60,15 +65,7 @@ export const api = {
   rollback: (id: string, all: boolean) => invoke<number>('rollback', { id, all }),
 };
 
-const NAMES: Record<string, string> = {
-  w_ar_specialcarbine: 'Special Carbine', w_ar_specialcarbine_luxe: 'Special Carbine Luxe', w_ar_specialcarbinemk2: 'Special Carbine Mk II', w_ar_carbinerifle: 'Carbine Rifle', w_ar_carbinerifle_luxe: 'Carbine Rifle Luxe', w_ar_carbineriflemk2: 'Carbine Rifle Mk II',
-  w_ar_assaultrifle: 'Assault Rifle', w_ar_assaultrifle_luxe: 'Assault Rifle Luxe', w_ar_assaultriflemk2: 'Assault Rifle Mk II', w_ar_advancedrifle: 'Advanced Rifle', w_ar_bullpuprifle: 'Bullpup Rifle', w_ar_bullpupriflemk2: 'Bullpup Rifle Mk II', w_ar_musket: 'Musket', w_ar_advancedrifle_luxe: 'Advanced Rifle Luxe', w_ar_bullpuprifle_luxe: 'Bullpup Rifle Luxe',
-  w_pi_pistol: 'Pistol', w_pi_pistol50: 'Pistol .50', w_pi_combatpistol: 'Combat Pistol', w_pi_heavypistol: 'Heavy Pistol', w_pi_appistol: 'AP Pistol', w_pi_revolver: 'Heavy Revolver', w_pi_vintage_pistol: 'Vintage Pistol', w_pi_sns_pistol: 'SNS Pistol', w_pi_stungun: 'Stun Gun',
-  w_sb_microsmg: 'Micro SMG', w_sb_smg: 'SMG', w_sb_assaultsmg: 'Assault SMG', w_sb_gusenberg: 'Gusenberg', w_mg_mg: 'MG', w_mg_combatmg: 'Combat MG', w_mg_minigun: 'Minigun',
-  w_sg_pumpshotgun: 'Pump Shotgun', w_sg_sawnoff: 'Sawed-Off Shotgun', w_sg_assaultshotgun: 'Assault Shotgun', w_sg_bullpupshotgun: 'Bullpup Shotgun', w_sg_heavyshotgun: 'Heavy Shotgun',
-  w_sr_sniperrifle: 'Sniper Rifle', w_sr_heavysniper: 'Heavy Sniper', w_sr_marksmanrifle: 'Marksman Rifle',
-};
-export const weaponName = (w: string) => NAMES[w] ?? w;
+export { weaponName } from './parts';
 /** Зрозуміла роль текстури за закінченням її назви. */
 export function role(t: string) {
   const n = t.toLowerCase();

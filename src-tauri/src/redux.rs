@@ -209,15 +209,22 @@ fn problem(app: &AppHandle, c: &Config, r: &Redux) -> &'static str {
 #[tauri::command(async)]
 pub fn reduxes(app: AppHandle, s: State<App>) -> Res<Vec<Row>> {
     load_keys(&app);
-    let c = s.config.lock().unwrap().clone();
+    let mut c = s.config.lock().unwrap().clone();
     let all = outer(&c);
-    Ok(c.reduxes.iter().map(|r| {
+    // Записи, яким колись вибрали чуже місце, виправляємо.
+    let known: Vec<Option<String>> = c.reduxes.iter().map(|r| if r.place == Place::Library && r.file == "dlc.rpf" { here(&app, &c, r).ok().and_then(|p| exact(&all, &Rpf::open(&p).ok()?)) } else { None }).collect();
+    if c.reduxes.iter().zip(&known).any(|(r, k)| k.as_ref().is_some_and(|k| *k != r.target)) {
+        for (r, k) in c.reduxes.iter_mut().zip(&known) { if let Some(k) = k { r.target = k.clone() } }
+        let fixed = c.reduxes.clone();
+        say(s.edit(|c| { for r in &mut c.reduxes { if let Some(f) = fixed.iter().find(|f| f.id == r.id && r.place == Place::Library) { r.target = f.target.clone() } } Ok(()) }))?;
+    }
+    Ok(c.reduxes.iter().zip(known).map(|(r, known)| {
         let p = here(&app, &c, r).ok();
         Row {
             id: r.id.clone(), name: r.name.clone(), file: r.file.clone(), target: r.target.clone(), place: r.place,
             size: p.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len()),
             changes: p.and_then(|p| Journal::new(&p).records().ok()).map_or(0, |v| v.len()),
-            options: all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(&r.file)).cloned().collect(),
+            options: known.map_or_else(|| all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(&r.file)).cloned().collect(), |k| vec![k]),
             problem: problem(&app, &c, r),
         }
     }).collect())
@@ -235,11 +242,22 @@ fn new_id() -> Result<String> {
     let old = LAST.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |l| Some(now.max(l + 1))).unwrap();
     Ok(format!("{:x}", now.max(old + 1)))
 }
-fn short(s: &str) -> String { s.trim().chars().take(60).collect() }
+fn short(s: &str) -> String { s.trim().chars().take(110).collect() }
 /// «Patchday 8», «patchday8ng_guns» → 8
 fn patchday(s: &str) -> Option<u32> {
     let l = s.to_lowercase();
     l.split("patchday").nth(1)?.trim_start_matches([' ', '_', '-']).chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+/// Назва доповнення з setup2.xml усередині dlc.rpf: «dlc_PATCHDAY18NG» → «patchday18ng».
+fn dlc_name(r: &Rpf) -> Option<String> {
+    let t = String::from_utf8(r.read(r.find("setup2.xml").ok()?).ok()?).ok()?.to_lowercase();
+    let n = t.split("<devicename>").nth(1)?.split('<').next()?.trim().trim_start_matches("dlc_").to_string();
+    (!n.is_empty()).then_some(n)
+}
+/// Папка доповнення, для якого зроблено dlc.rpf. Це надійніше за назву папки, в якій його завантажили.
+fn exact(all: &[String], r: &Rpf) -> Option<String> {
+    let n = dlc_name(r)?;
+    all.iter().find(|t| t.to_lowercase().ends_with(&format!("/{n}/dlc.rpf"))).cloned()
 }
 /// Куди в грі стає файл. dlc.rpf у грі багато: місце підказують папки, в яких він лежав.
 fn guess(all: &[String], file: &str, path: &str) -> String {
@@ -296,14 +314,14 @@ fn add(app: &AppHandle, s: &App, paths: &[PathBuf], name: &str, base: &Path, sta
         let n = crate::stem(&paths[0]);
         let dir = paths[0].parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
         // Самі назви dlc та weapons нічого не кажуть.
-        if paths[0].is_dir() { paths[0].file_name().unwrap_or_default().to_string_lossy().into_owned() } else if ["dlc", "weapons"].contains(&n.to_lowercase().as_str()) && !dir.is_empty() { format!("{dir}: {n}") } else { n }
+        if paths[0].is_dir() { paths[0].file_name().unwrap_or_default().to_string_lossy().into_owned() } else if ["dlc", "weapons"].contains(&n.to_lowercase().as_str()) && !dir.is_empty() { if n.eq_ignore_ascii_case("dlc") { dir } else { format!("{dir}: {n}") } } else { n }
     } else { String::new() };
     let many = rpfs.len() + !loose.is_empty() as usize > 1;
     let label = |t: &str| match (many, title.is_empty()) { (false, false) => title.clone(), (_, true) => t.to_string(), _ => format!("{title}: {t}") };
     let game = c.game.as_ref().and_then(|g| fs::canonicalize(g).ok());
     for i in &rpfs {
         let file = tidy(Path::new(leaf(&i.name)));
-        let t = { let mut v: Vec<&str> = i.name.rsplit('/').take(2).collect(); v.reverse(); label(&v.join("/")) };
+        let t = { let mut v: Vec<&str> = i.name.rsplit('/').take(2).collect(); v.reverse(); if v.len() == 2 && v[1].eq_ignore_ascii_case("dlc.rpf") { v.pop(); } label(&v.join("/")) };
         let inside = if i.own { None } else { game.as_ref().and_then(|g| Some(fs::canonicalize(&i.at).ok()?.strip_prefix(g).ok()?.to_string_lossy().replace('\\', "/"))) };
         let id = new_id()?;
         let go = || -> Result<()> {
@@ -315,8 +333,9 @@ fn add(app: &AppHandle, s: &App, paths: &[PathBuf], name: &str, base: &Path, sta
             let to = base.join(&id).join(&file);
             fs::create_dir_all(to.parent().unwrap())?;
             if !(i.own && fs::rename(&i.at, &to).is_ok()) { copy(&i.at, &to, &step)? }
-            Rpf::open(&to)?;
-            push(s, &id, t.clone(), file.clone(), guess(&all, &file, &i.name), Place::Library)
+            let r = Rpf::open(&to)?;
+            let at = if file == "dlc.rpf" { exact(&all, &r) } else { None };
+            push(s, &id, t.clone(), file.clone(), at.unwrap_or_else(|| guess(&all, &file, &i.name)), Place::Library)
         };
         made.push(id.clone());
         if let Err(e) = go() {
@@ -393,6 +412,10 @@ pub fn redux_install(app: AppHandle, s: State<App>, id: String, force: bool) -> 
         let (l, t) = (lib(&app, &r)?, spot(&c, &r)?);
         ensure!(t.is_file(), "у грі немає файлу {}. Перевірте файли гри у Steam, Epic або Rockstar Launcher", r.target);
         let new = open(&l)?;
+        if r.file == "dlc.rpf" {
+            let was = Rpf::open(&t).ok().and_then(|t| dlc_name(&t));
+            if let (Some(a), Some(b)) = (dlc_name(&new), was) { ensure!(a == b, "цей файл зроблено для {a}, а вибрано місце {b}. Така заміна зламала б гру") }
+        }
         if !force {
             let dlc = |x: &Rpf| -> BTreeSet<String> { x.entries().iter().filter_map(|e| Some(e.path.to_lowercase().strip_prefix("dlc_patch/")?.split('/').next()?.to_string())).collect() };
             let have = dlc(&new);
@@ -656,7 +679,7 @@ fn skin(app: &AppHandle, r: &Rpf, dir: &str, weapon: &str) -> Result<Vec<PathBuf
 }
 /// Скін у 3D. Чого немає в паку (моделі, магазина, окремих текстур), те беремо з гри.
 #[tauri::command(async)]
-pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, dir: String, weapon: String) -> Res<Scene> {
+pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, dir: String, weapon: String, extra: Vec<(String, String)>) -> Res<Scene> {
     say((|| {
         let _g = s.op.lock().unwrap();
         let r = open(&inner(&place(&app, &s, &id)?, &archive))?;
@@ -667,8 +690,8 @@ pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, d
         if guns.is_none() { *guns = s.config.lock().unwrap().game.clone().and_then(|g| Some(scan::run(&g).ok()?.weapons)); }
         let from = guns.iter().flatten().filter(|w| w.name == weapon).find_map(|w| open(&w.archive).ok().filter(|r| has(r)));
         match &from {
-            Some(g) => scene_of(&[(&r, &dir), (g, "")], &weapon, &own),
-            None => { ensure!(has(&r), "моделі цієї зброї немає ні в паку, ні в грі. Текстури нижче можна переглянути й так"); scene_of(&[(&r, &dir)], &weapon, &own) }
+            Some(g) => scene_of(&[(&r, &dir), (g, "")], &weapon, &own, &extra),
+            None => { ensure!(has(&r), "моделі цієї зброї немає ні в паку, ні в грі. Текстури нижче можна переглянути й так"); scene_of(&[(&r, &dir)], &weapon, &own, &extra) }
         }
     })())
 }
@@ -682,7 +705,7 @@ pub fn redux_mod(app: AppHandle, s: State<App>, id: String, archive: String, dir
         let r = open(&inner(&here(&app, &c, &d)?, &archive))?;
         let files = skin(&app, &r, &dir, &weapon)?;
         let key: String = Sha256::digest(format!("{id}|{archive}|{dir}|{weapon}")).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        let m = crate::pack::Manifest { id: format!("skin-{key}"), name: title.chars().take(80).collect(), author: short(&d.name), version: "1.0.0".into(), category: "gunpack".into(), description: format!("Скін із «{}»{}.", d.name, if dir.is_empty() { String::new() } else { format!(", папка {dir}") }), weapon, ..Default::default() };
+        let m = crate::pack::Manifest { id: format!("skin-{key}"), name: title.chars().take(80).collect(), pack: d.name.trim().chars().take(60).collect::<String>().trim().into(), author: "не вказано".into(), version: "1.0.0".into(), category: "gunpack".into(), description: format!("Скін із «{}»{}.", d.name, if dir.is_empty() { String::new() } else { format!(", папка {dir}") }), weapon, ..Default::default() };
         let cover = cover.as_deref().and_then(|c| c.strip_prefix("data:image/jpeg;base64,")).map(|c| base64::engine::general_purpose::STANDARD.decode(c)).transpose()?;
         let to = app.path().app_cache_dir()?.join(format!("skin-{key}.hudmod"));
         crate::pack::write(m, &files, cover, &to)?;
@@ -706,5 +729,7 @@ mod tests {
         let all: Vec<String> = ["update/update.rpf", "update/x64/dlcpacks/patchday8ng/dlc.rpf", "update/x64/dlcpacks/patchday12ng/dlc.rpf", "update/x64/dlcpacks/mpapartment/dlc.rpf"].map(String::from).into();
         for (p, want) in [("x/update.rpf", 0), ("patchday8ng/dlc.rpf", 1), ("patchday12/dlc.rpf", 2), ("Patchday 8 guns.zip/dlc.rpf", 1), ("MpApartment/dlc.rpf", 3), ("pack.rar/patchday12ng/files/dlc.rpf", 2)] { assert_eq!(guess(&all, leaf(p), p), all[want], "{p}") }
         assert_eq!(guess(&all, "dlc.rpf", "Downloads/dlc.rpf"), "");
+        // Без самого patchday18ng у грі сусідній patchday8ng не підставляємо.
+        assert_eq!(guess(&all, "dlc.rpf", "pack/patchday18ng/dlc.rpf"), "");
     }
 }

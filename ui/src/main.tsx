@@ -7,8 +7,8 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod } from './api';
-import { Catalog, ModPage, MyMods, useInstall } from './Mods';
+import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod, type PackInfo } from './api';
+import { Catalog, ModPage, MyMods, PackPage, useInstall } from './Mods';
 import { ProjectScreen } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
 import './style.css';
@@ -17,14 +17,21 @@ import { version } from '../../src-tauri/tauri.conf.json';
 
 const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
 
+const TOP = ['catalog', 'mods', 'reduxes', 'projects'];
+
 function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [update, setUpdate] = useState<Update>({ phase: '', version: '', percent: 0, text: '' });
   const [keys, setKeys] = useState<Keys>('');
-  const [page, setPage] = useState('catalog');
-  const [cat, setCat] = useState<{ items: Mod[]; error: string | null }>({ items: [], error: null });
+  // Шлях сторінок: остання відкрита, попередні потрібні для «Назад».
+  const [trail, setTrail] = useState(['catalog']);
+  const page = trail[trail.length - 1];
+  const setPage = useCallback((p: string) => setTrail((t) => (t[t.length - 1] === p ? t : TOP.includes(p) ? [p] : [...t, p])), []);
+  const goBack = useCallback(() => setTrail((t) => (t.length > 1 ? t.slice(0, -1) : t)), []);
+  const spots = useRef(new Map<string, number>());
+  const [cat, setCat] = useState<{ items: Mod[]; packs: PackInfo[]; error: string | null }>({ items: [], packs: [], error: null });
   const [catBusy, setCatBusy] = useState(true);
   const [mods, setMods] = useState<Mod[]>([]);
   const [making, setMaking] = useState(false);
@@ -43,14 +50,21 @@ function App() {
   // Відкат у проєкті міг вимкнути моди.
   useEffect(() => { if (page === 'mods') api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh);
-  const red = useReduxes(say, page, setPage, (f) => void inst.run({ path: f }), () => { reload(); refresh(); });
+  const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); });
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
     const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
     return () => off.forEach((o) => void o.then((f) => f()));
   }, [reload]);
-  useEffect(() => { scroller.current?.scrollTo(0, 0); }, [page]);
+  // Повертаємось туди, де гортали.
+  useEffect(() => { scroller.current?.scrollTo(0, spots.current.get(page) ?? 0); }, [page]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (document.querySelector('dialog[open]') || (e.target as HTMLElement).closest?.('input, textarea, select')) return; if (e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) { e.preventDefault(); goBack(); } };
+    const side = (e: MouseEvent) => { if (e.button === 3 && !document.querySelector('dialog[open]')) { e.preventDefault(); goBack(); } };
+    addEventListener('keydown', key); addEventListener('mouseup', side);
+    return () => { removeEventListener('keydown', key); removeEventListener('mouseup', side); };
+  }, [goBack]);
   useEffect(() => { if (update.phase === 'error') say(`Не вдалося оновити до ${update.version}: ${update.text}`, true); }, [update.phase, update.version, update.text, say]);
   if (!config) return null;
 
@@ -61,21 +75,24 @@ function App() {
   // У каталозі може бути новіша версія встановленого мода.
   const mod = listed ? { ...listed, installed: own?.version ?? null, enabled: own?.enabled ?? false } : own;
   const items = cat.items.map((m) => { const o = mods.find((x) => x.id === m.id); return { ...m, installed: o?.version ?? null, enabled: o?.enabled ?? false }; });
+  const pack = page.startsWith('pack:') ? page.slice(5) : '';
+  const nameOf = (p: string) => ({ catalog: 'Каталог', mods: 'Мої моди', reduxes: 'Редукси', projects: 'Проєкти', settings: 'Налаштування' })[p] ?? (p.startsWith('pack:') ? p.slice(5) : p.startsWith('redux:') ? red.list.find((r) => r.id === p.slice(6))?.name : undefined) ?? 'Назад';
+  const from = trail[trail.length - 2] ?? 'catalog';
+  const back = { to: ((n) => (n.length > 34 ? n.slice(0, 33) + '…' : n))(nameOf(from)), go: goBack };
   const openMod = (i: string) => setPage('mod:' + i);
-  const tab = (id: string, t: string, on: boolean) => <button key={id} aria-current={on ? 'page' : undefined} onClick={() => setPage(id)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border whitespace-nowrap ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>;
+  const tab = (id: string, t: string, on: boolean) => <button key={id} aria-current={on ? 'page' : undefined} onClick={() => { if (page === id) scroller.current?.scrollTo(0, 0); setPage(id); }} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border whitespace-nowrap ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>;
   return (
     <div className={`window ${max ? 'maximized' : ''}`}>
-      <div ref={scroller} className="grid-bg h-full overflow-y-auto">
+      <div ref={scroller} onScroll={(e) => spots.current.set(page, e.currentTarget.scrollTop)} className="grid-bg h-full overflow-y-auto">
       <div data-tauri-drag-region className="relative min-h-full max-w-[1360px] mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
         <header data-tauri-drag-region className="sticky top-4 z-40 flex justify-center">
           <nav data-tauri-drag-region aria-label="Головна навігація" className="w-full max-w-6xl flex items-center justify-between gap-gutter-sm pl-gutter-lg pr-gutter-md py-gutter-sm rounded-full bg-surface-container/95 border border-outline-variant/70 glow">
             <div className="flex items-center gap-gutter-sm shrink-0 pointer-events-none"><Logo /><span className="font-headline text-title-md whitespace-nowrap">HUD+ ModHub</span><span className="font-mono text-mono-sm text-primary bg-primary-container/60 px-gutter-sm py-gutter-xs rounded-full">v{version}</span></div>
             <div data-tauri-drag-region className="flex items-center gap-gutter-xs min-w-0">
-              {tab('catalog', 'Каталог', page === 'catalog')}
-              {tab('mods', 'Мої моди', page === 'mods')}
-              {tab('reduxes', 'Редукси', page === 'reduxes')}
-              {tab('projects', 'Проєкти', page === 'projects')}
-              {(cur || mod || curRed) && tab(page, ((n) => (n.length > 16 ? n.slice(0, 15) + '…' : n))((cur ?? mod ?? curRed)!.name), true)}
+              {tab('catalog', 'Каталог', trail[0] === 'catalog' && page !== 'settings')}
+              {tab('mods', 'Мої моди', trail[0] === 'mods' && page !== 'settings')}
+              {tab('reduxes', 'Редукси', trail[0] === 'reduxes' && page !== 'settings')}
+              {tab('projects', 'Проєкти', trail[0] === 'projects' && page !== 'settings')}
             </div>
             <div className="flex items-center gap-gutter-sm shrink-0">
               <span className="flex items-center gap-gutter-xs whitespace-nowrap px-gutter-md py-gutter-xs rounded-full bg-surface-container-low border border-outline-variant/60 mono"><span className={`w-2 h-2 rounded-full ${running ? 'bg-warning' : 'bg-success'}`} />{running ? 'Гра запущена' : 'Гра закрита'}</span>
@@ -84,12 +101,13 @@ function App() {
             </div>
           </nav>
         </header>
-        {page === 'catalog' ? <Catalog items={items} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} retry={refresh} />
-          : page === 'mods' ? <MyMods mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
+        {page === 'catalog' ? <Catalog items={items} packs={cat.packs} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} openPack={(n) => setPage('pack:' + n)} retry={refresh} />
+          : pack ? <PackPage name={pack} info={cat.packs.find((p) => p.name === pack)} items={items.filter((m) => m.pack === pack)} inst={inst} running={running} open={openMod} back={back} />
+          : page === 'mods' ? <MyMods author={config.author ?? ''} mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
-          : curRed ? <ReduxScreen key={curRed.id} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
-          : mod ? <ModPage key={mod.id} m={mod} inst={inst} running={running} say={say} changed={refresh} />
-          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
+          : curRed ? <ReduxScreen key={curRed.id} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
+          : mod ? <ModPage key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
+          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
       </div>
@@ -97,7 +115,7 @@ function App() {
       {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
       {inst.dialog}
       {red.dialog}
-      {red.hover && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть, і HUD+ усе розбере</p><p className="text-on-surface-variant">Редукс або ган-пак (папка, архів, .rpf) чи мод (.hudmod)</p></div>}
+      {red.hover && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть, і HUD+ усе розбере</p><p className="text-on-surface-variant">Редукс або ган-пак (папка, архів, .rpf) чи мод (.hudmod, .hudpack)</p></div>}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>
@@ -142,7 +160,7 @@ function Create({ config, onClose, done }: { config: Config; onClose: () => void
   useEffect(() => { void (async () => { const g = config.game ?? (await api.detectGame().catch(() => null)); if (g) await scan(g); })(); }, [config.game, scan]);
   const pick = async () => { const f = await open({ filters: [{ name: 'Архів GTA V', extensions: ['rpf'] }] }); if (f) await scan(f); };
   const make = async () => { if (!w) return; setBusy('Дістаємо текстури…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
-  const shown = list.filter((x) => (older || x.main) && (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
+  const shown = list.filter((x) => x.skin && (older || x.main) && (x.name + weaponName(x.name) + x.archive).toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <Modal title="Новий проєкт" onClose={onClose}>
       <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Зброя або архів, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
