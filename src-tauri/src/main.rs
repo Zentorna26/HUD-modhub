@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod glow;
 mod intake;
 mod mods;
 mod net;
@@ -38,6 +39,9 @@ struct Project {
     top: u64,
     /// Забирати файли з «Завантажень».
     downloads: bool,
+    /// Сила світіння, яку автор змінив у HUD+.
+    #[serde(default)]
+    glow: glow::Glow,
     /// Скін для зброї всередині редуксу: переїжджає разом із ним.
     #[serde(default)]
     redux: Option<String>,
@@ -219,7 +223,7 @@ fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, a
         let from: Vec<&Ytd> = if plain.is_empty() { files.iter().map(|f| &f.1).collect() } else { plain.iter().collect() };
         for y in from { save_textures(y, &dir.join("з гри"))? }
         let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
-        let p = Project { id, name, weapon, archive, dir, auto: true, top: now(), downloads: true, redux };
+        let p = Project { id, name, weapon, archive, dir, auto: true, top: now(), downloads: true, glow: Default::default(), redux };
         s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
         s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
         Ok(p)
@@ -247,7 +251,7 @@ fn in_game(app: &AppHandle, s: &App, id: &str) -> Result<bool> {
     let p = p.clone();
     let own = project::files(&p.dir)?;
     if own.is_empty() { return Ok(false) }
-    Ok(mods::plan(app, &c, &p.archive, &own)?.is_empty() || project::build(&open(&p.archive)?, &own)?.0.is_empty())
+    Ok(mods::plan(app, &c, &p.archive, &own)?.is_empty() || project::build(&open(&p.archive)?, &glow::bake(app, own, &p.glow)?)?.0.is_empty())
 }
 /// Прибирає з гри скін лише цього проєкту. Викликати, тримаючи `op`.
 fn take_out(app: &AppHandle, s: &App, id: &str) -> Result<()> {
@@ -535,7 +539,7 @@ fn tick(app: &AppHandle, s: &App, p: &Project, since: &mut SystemTime, running: 
     // Помилковий файл не пробуємо знову, доки його не змінять.
     s.seen.lock().unwrap().insert(p.id.clone(), have);
     let r = open(&p.archive)?;
-    let (items, log) = project::build(&r, &fresh)?;
+    let (items, log) = project::build(&r, &glow::bake(app, fresh.clone(), &s.project(&p.id)?.glow)?)?;
     if items.is_empty() {
         s.set(app, &p.id, "applied", "Ці текстури вже в грі", names());
     } else {
@@ -645,6 +649,7 @@ fn main() {
                 let _ = place(&w);
                 w.show()?;
             }
+            glow::sweep(app.handle());
             let h = app.handle().clone();
             let k = h.clone();
             std::thread::spawn(move || { load_keys(&k); let _ = redux::repair(&k); });
@@ -653,7 +658,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

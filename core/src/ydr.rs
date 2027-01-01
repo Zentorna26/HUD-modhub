@@ -1,9 +1,10 @@
-//! Читання моделей зброї .ydr для 3D-перегляду. Файл моделі ніколи не змінюється.
+//! Читання моделей зброї .ydr для 3D-перегляду. Змінювати вміємо лише силу світіння.
 use crate::{keys::joaat, ytd::pages};
 use anyhow::{bail, ensure, Context, Result};
-use flate2::read::DeflateDecoder;
+use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use serde::Serialize;
-use std::io::Read;
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 
 #[derive(Serialize, Clone)]
 pub struct Mesh {
@@ -19,11 +20,13 @@ pub struct Mesh {
     pub palette: Option<String>,
     /// У скільки разів матеріал світиться. 0 — не світиться.
     pub emissive: f32,
+    /// Ознака світного матеріалу, за якою міняють його силу.
+    pub glow: Option<String>,
     /// Черга малювання: 0 — суцільне, 1 — прозоре, 2 — наліпка, 3 — з вирізами.
     pub bucket: u8,
 }
 #[derive(Clone, Default)]
-struct Mat { tex: [Option<String>; 4], emissive: f32, bucket: u8 }
+struct Mat { shader: u32, tex: [Option<String>; 4], emissive: f32, /** Де лежить сила світіння. */ at: Option<usize>, bucket: u8 }
 #[derive(Serialize, Clone)]
 pub struct Bone {
     pub name: String,
@@ -65,39 +68,74 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     [p[0], p[1], p[2]]
 }
 
-impl Model {
-    pub fn parse(x: &[u8]) -> Result<Self> {
-        ensure!(x.len() > 16 && &x[..4] == b"RSC7", "це не модель GTA V");
-        let u = |o: usize| u32::from_le_bytes(x[o..o + 4].try_into().unwrap());
-        ensure!(u(4) == 165, "непідтримувана версія моделі {}", u(4));
-        let (sys, gfx) = (pages(u(8)), pages(u(12)));
-        let mut d = Vec::new();
-        DeflateDecoder::new(&x[16..]).take((sys + gfx) as u64).read_to_end(&mut d).context("не вдалося розпакувати модель")?;
-        ensure!(d.len() == sys + gfx, "модель пошкоджено");
-        let r = R { d, sys };
-        // Матеріали.
-        let mut mats = vec![];
-        if let Some(g) = r.opt(0x10)? {
-            let list = r.ptr(g + 0x10)?;
-            for i in 0..r.u16(g + 0x18)? {
-                let s = r.ptr(list + i * 8)?;
-                let (p, n) = (r.ptr(s)?, r.get::<1>(s + 0x10)?[0] as usize);
-                let mut data = 0;
-                for k in 0..n { data += r.get::<1>(p + k * 16)?[0] as usize * 16 }
-                let mut m = Mat { bucket: r.get::<1>(s + 0x11)?[0], ..Default::default() };
-                for k in 0..n {
-                    let h = r.u32(p + n * 16 + data + k * 4)?;
-                    if r.get::<1>(p + k * 16)?[0] != 0 {
-                        if h == joaat("emissiveMultiplier") { if let Some(v) = r.opt(p + k * 16 + 8)? { m.emissive = r.f32(v)?.clamp(0.0, 1000.0) } }
-                        continue;
-                    }
-                    if let (Some(j), Some(t)) = (["DiffuseSampler", "BumpSampler", "SpecSampler", "TextureSamplerDiffPal"].iter().position(|s| joaat(s) == h), r.opt(p + k * 16 + 8)?) {
-                        m.tex[j] = Some(r.str(r.ptr(t + 0x28)?)?);
-                    }
-                }
-                mats.push(m);
+/// Розпаковує ресурс і повертає дані разом із заголовком.
+fn unpack(x: &[u8]) -> Result<R> {
+    ensure!(x.len() > 16 && &x[..4] == b"RSC7", "це не модель GTA V");
+    let u = |o: usize| u32::from_le_bytes(x[o..o + 4].try_into().unwrap());
+    ensure!(u(4) == 165, "непідтримувана версія моделі {}", u(4));
+    let (sys, gfx) = (pages(u(8)), pages(u(12)));
+    let mut d = Vec::new();
+    DeflateDecoder::new(&x[16..]).take((sys + gfx) as u64).read_to_end(&mut d).context("не вдалося розпакувати модель")?;
+    ensure!(d.len() == sys + gfx, "модель пошкоджено");
+    Ok(R { d, sys })
+}
+fn materials(r: &R) -> Result<Vec<Mat>> {
+    let mut mats = vec![];
+    let Some(g) = r.opt(0x10)? else { return Ok(mats) };
+    let list = r.ptr(g + 0x10)?;
+    for i in 0..r.u16(g + 0x18)? {
+        let s = r.ptr(list + i * 8)?;
+        let (p, n) = (r.ptr(s)?, r.get::<1>(s + 0x10)?[0] as usize);
+        let mut data = 0;
+        for k in 0..n { data += r.get::<1>(p + k * 16)?[0] as usize * 16 }
+        let mut m = Mat { shader: r.u32(s + 8)?, bucket: r.get::<1>(s + 0x11)?[0], ..Default::default() };
+        for k in 0..n {
+            let h = r.u32(p + n * 16 + data + k * 4)?;
+            if r.get::<1>(p + k * 16)?[0] != 0 {
+                if h == joaat("emissiveMultiplier") { if let Some(v) = r.opt(p + k * 16 + 8)? { (m.at, m.emissive) = (Some(v), r.f32(v)?) } }
+                continue;
+            }
+            if let (Some(j), Some(t)) = (["DiffuseSampler", "BumpSampler", "SpecSampler", "TextureSamplerDiffPal"].iter().position(|s| joaat(s) == h), r.opt(p + k * 16 + 8)?) {
+                m.tex[j] = Some(r.str(r.ptr(t + 0x28)?)?);
             }
         }
+        mats.push(m);
+    }
+    Ok(mats)
+}
+impl Mat {
+    /// Ознака світного матеріалу, однакова в усіх моделях скіна: шейдер, текстура й сила, яку задав автор.
+    /// Номери матеріалів у звичайній моделі та _hi можуть не збігатися, тому на них не спираємося.
+    fn glow(&self) -> Option<String> {
+        (self.at.is_some() && self.emissive.is_finite() && self.emissive > 0.0).then(|| format!("{:08x}|{}|{}", self.shader, self.tex[0].as_deref().unwrap_or("").to_lowercase(), self.emissive))
+    }
+}
+/// Світні матеріали моделі: ознака → сила.
+pub fn glows(x: &[u8]) -> Result<BTreeMap<String, f32>> {
+    Ok(materials(&unpack(x)?)?.iter().filter_map(|m| Some((m.glow()?, m.emissive))).collect())
+}
+/// Міняє силу світіння. Розмір даних і заголовок лишаються, у розпакованих даних міняються лише ці числа.
+/// Якщо міняти нічого, повертає той самий файл байт у байт.
+pub fn set_glow(x: &[u8], want: &BTreeMap<String, f32>) -> Result<Vec<u8>> {
+    let mut r = unpack(x)?;
+    let mut changed = false;
+    for m in materials(&r)? {
+        let (Some(v), Some(at)) = (m.glow().and_then(|k| want.get(&k)), m.at) else { continue };
+        ensure!(v.is_finite() && (0.0..=1000.0).contains(v), "сила світіння має бути від 0 до 1000");
+        if *v == m.emissive { continue }
+        r.d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        changed = true;
+    }
+    if !changed { return Ok(x.to_vec()) }
+    let mut e = DeflateEncoder::new(x[..16].to_vec(), Compression::best());
+    e.write_all(&r.d)?;
+    Ok(e.finish()?)
+}
+
+impl Model {
+    pub fn parse(x: &[u8]) -> Result<Self> {
+        let r = unpack(x)?;
+        let mats = materials(&r)?;
         let mut meshes = vec![];
         // Найдокладніший рівень, який є в моделі.
         let mut lod = None;
@@ -123,7 +161,7 @@ impl Model {
                     }
                     let need = |i: usize, t: &[u64]| at[i].filter(|a| t.contains(&a.1)).map(|a| a.0).context("непідтримуваний формат вершин");
                     let (po, no, uo) = (need(0, &[6, 7])?, need(3, &[6, 7])?, need(6, &[5])?);
-                    let mut q = Mesh { positions: Vec::with_capacity(n * 3), normals: Vec::with_capacity(n * 3), uvs: Vec::with_capacity(n * 2), indices: vec![], diffuse: None, normal: None, specular: None, palette: None, emissive: 0.0, bucket: 0 };
+                    let mut q = Mesh { positions: Vec::with_capacity(n * 3), normals: Vec::with_capacity(n * 3), uvs: Vec::with_capacity(n * 2), indices: vec![], diffuse: None, normal: None, specular: None, palette: None, emissive: 0.0, glow: None, bucket: 0 };
                     for v in 0..n {
                         let b = vd + v * stride;
                         for k in 0..3 { q.positions.push(r.f32(b + po + k * 4)?); q.normals.push(r.f32(b + no + k * 4)?) }
@@ -136,7 +174,7 @@ impl Model {
                         q.indices.push(v as u16);
                     }
                     if let Some(p) = map {
-                        if let Some(m) = mats.get(r.u16(p + g * 2)?).cloned() { [q.diffuse, q.normal, q.specular, q.palette] = m.tex; (q.emissive, q.bucket) = (m.emissive, m.bucket) }
+                        if let Some(m) = mats.get(r.u16(p + g * 2)?).cloned() { (q.glow, q.emissive, q.bucket) = (m.glow(), if m.emissive.is_finite() { m.emissive.clamp(0.0, 1000.0) } else { 0.0 }, m.bucket); [q.diffuse, q.normal, q.specular, q.palette] = m.tex }
                     }
                     meshes.push(q);
                 }

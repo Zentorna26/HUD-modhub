@@ -481,3 +481,74 @@ fn factory_archives_and_originals() {
     r.replace("x", &[(e.clone(), new)]).unwrap();
     assert!(!Rpf::open(&o).unwrap().factory());
 }
+
+/// Найпростіша модель з матеріалами: (назва текстури, сила світіння або None).
+fn lamp(mats: &[(&str, Option<f32>)]) -> Vec<u8> {
+    use hudplus::keys::joaat;
+    let mut d = vec![0u8; 8192];
+    let p = |v: usize| 0x5000_0000u64 + v as u64;
+    let put = |d: &mut Vec<u8>, o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+    put(&mut d, 0x10, &p(0x100).to_le_bytes());
+    put(&mut d, 0x110, &p(0x140).to_le_bytes());
+    put(&mut d, 0x118, &(mats.len() as u16).to_le_bytes());
+    for (i, (tex, v)) in mats.iter().enumerate() {
+        let (s, q) = (0x200 + i * 0x200, 0x240 + i * 0x200);
+        put(&mut d, 0x140 + i * 8, &p(s).to_le_bytes());
+        put(&mut d, s, &p(q).to_le_bytes());
+        put(&mut d, s + 8, &joaat(if v.is_some() { "emissivestrong" } else { "default" }).to_le_bytes());
+        d[s + 0x10] = 1 + v.is_some() as u8;
+        let (t, n) = (q + 0x80, q + 0xC0);
+        put(&mut d, q + 8, &p(t).to_le_bytes());
+        put(&mut d, t + 0x28, &p(n).to_le_bytes());
+        put(&mut d, n, tex.as_bytes());
+        let count = 1 + v.is_some() as usize;
+        let names = q + count * 16 + v.is_some() as usize * 16;
+        put(&mut d, names, &joaat("DiffuseSampler").to_le_bytes());
+        if let Some(v) = v {
+            d[q + 16] = 1;
+            put(&mut d, q + 24, &p(q + 32).to_le_bytes());
+            put(&mut d, q + 32, &v.to_le_bytes());
+            put(&mut d, q + 36, &7.5f32.to_le_bytes());
+            put(&mut d, names + 4, &joaat("emissiveMultiplier").to_le_bytes());
+        }
+    }
+    let mut x = b"RSC7".to_vec();
+    for u in [165u32, 1 << 17, 0] { x.extend(u.to_le_bytes()) }
+    let mut e = flate2::write::DeflateEncoder::new(x, flate2::Compression::fast());
+    e.write_all(&d).unwrap();
+    e.finish().unwrap()
+}
+fn raw(x: &[u8]) -> Vec<u8> { let mut o = vec![]; std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(&x[16..]), &mut o).unwrap(); o }
+
+#[test]
+fn glow_strength() {
+    use hudplus::ydr::{glows, set_glow, Model};
+    use std::collections::BTreeMap;
+    // Ті самі матеріали, але в іншому порядку: так буває у звичайній моделі та _hi.
+    let (lo, hi) = (lamp(&[("Gun", None), ("Gun", Some(3.0)), ("Gun", Some(1.8)), ("Mag", Some(3.0))]), lamp(&[("gun", Some(1.8)), ("gun", Some(3.0)), ("mag", Some(3.0))]));
+    let g = glows(&lo).unwrap();
+    assert!(g.len() == 3 && g == glows(&hi).unwrap(), "{g:?}");
+    let key = g.keys().find(|k| k.contains("|gun|3")).unwrap().clone();
+    let want = BTreeMap::from([(key.clone(), 42.5f32)]);
+    for x in [&lo, &hi] {
+        let y = set_glow(x, &want).unwrap();
+        assert_eq!(x[..16], y[..16]);
+        let (a, b) = (raw(x), raw(&y));
+        // Змінилося рівно одне число, його сусіди й решта байтів ті самі.
+        let at: Vec<usize> = (0..a.len()).filter(|i| a[*i] != b[*i]).collect();
+        assert!(a.len() == b.len() && !at.is_empty() && at.last().unwrap() - at[0] < 4);
+        let mut v: Vec<f32> = glows(&y).unwrap().into_values().collect();
+        v.sort_by(f32::total_cmp);
+        assert_eq!(v, [1.8, 3.0, 42.5]);
+        Model::parse(&y).unwrap();
+        // Без налаштувань або зі значенням автора файл лишається байт у байт.
+        assert!(&set_glow(x, &BTreeMap::new()).unwrap() == x && &set_glow(x, &BTreeMap::from([(key.clone(), 3.0)])).unwrap() == x);
+        assert!(set_glow(x, &BTreeMap::from([(key.clone(), f32::NAN)])).is_err());
+    }
+    // Модель без світіння не ламається й нічого не показує.
+    let plain = lamp(&[("gun", None)]);
+    assert!(glows(&plain).unwrap().is_empty() && set_glow(&plain, &want).unwrap() == plain);
+    assert!(glows(b"junk").is_err());
+    // Вимкнене автором світіння вмикати нема чого.
+    assert!(glows(&lamp(&[("gun", Some(0.0))])).unwrap().is_empty());
+}

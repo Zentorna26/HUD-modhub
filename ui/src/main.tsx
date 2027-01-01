@@ -13,7 +13,7 @@ import { flip, ProjectScreen } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
 import { bySection, fullName } from './parts';
 import './style.css';
-import { Head, Icon, Logo, Modal, Switch, Ticks, useMaximized, WindowButtons } from './ui';
+import { Head, Icon, Logo, Modal, Switch, Ticks, wholeCard, useMaximized, WindowButtons } from './ui';
 import { version } from '../../src-tauri/tauri.conf.json';
 
 const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
@@ -133,7 +133,7 @@ function Projects({ config, status, go, make, reload, say }: { config: Config; s
         {!!config.projects.length && <button className="btn-1" onClick={make}><Icon n="add" />Новий проєкт</button>}</section>
       {config.projects.length ? (
         <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">{config.projects.map((p) => { const s = status[p.id]; return (
-          <article key={p.id} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg hover:border-primary/50 transition-colors">
+          <article key={p.id} {...wholeCard(() => go(p.id))} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg cursor-pointer hover:border-primary/50 transition-colors">
             <div className="flex flex-col gap-gutter-xs"><span className="font-mono text-mono-sm text-primary">{weaponName(p.weapon).toUpperCase()}</span><h2 className="font-headline text-headline-md break-words">{p.name}</h2><span className="mono break-words" title={p.archive}>{shortPath(p.archive)}</span></div>
             <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? (p.auto ? IDLE.text : 'Скін вимкнено')}</p>
             <div className="flex items-center gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><Switch on={p.auto} disabled={!!busy} set={(v) => void turn(p, v)} label={`Скін ${p.name} у грі`}><span className={`text-body-sm ${p.auto ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.id ? 'Змінюємо…' : p.auto ? 'Увімкнено' : 'Вимкнено'}</span></Switch><button className="btn-2 !px-2 ml-auto" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>

@@ -5,8 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex } from './api';
 import { ManyButton, Picked, type useInstall } from './Mods';
 import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
+import { kindOf, KINDS, mapTile, type Kind } from './kinds';
 import { Preview, type Shoot } from './Preview';
-import { Head, Icon, Modal, Tick, Ticks, type Back } from './ui';
+import { Head, Icon, Modal, Tick, Ticks, type Back, wholeCard } from './ui';
 
 type Say = (m: string, bad?: boolean) => void;
 const PLACE: Record<Redux['place'], string> = { library: 'У бібліотеці', game: 'Стоїть у грі', live: 'Файл гри' };
@@ -108,7 +109,7 @@ export function ReduxList({ red, running, open: go }: { red: Red; running: boole
       <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="REDUX" note={`ФАЙЛІВ: ${red.list.length}`} title="Редукси та ган-паки" text="Перетягніть у вікно папку, архів або файли. HUD+ усе розбере й покаже кожен скін." />{!!red.list.length && add}</section>
       {adding && <div role="progressbar" aria-valuenow={red.pct} aria-valuemin={0} aria-valuemax={100} className="w-full h-1.5 rounded-full bg-outline-variant overflow-hidden"><div className="h-full bg-primary transition-[width]" style={{ width: `${red.pct}%` }} /></div>}
       {red.list.length ? <section className="grid md:grid-cols-2 gap-gutter-lg">{red.list.map((r) => (
-        <article key={r.id} className={`card flex flex-col justify-between gap-gutter-md p-gutter-lg ${r.place === 'game' ? '!border-primary/50 glow' : ''}`}>
+        <article key={r.id} {...(red.busy || r.problem === 'covered' || r.problem === 'missing' ? {} : wholeCard(() => go(r.id)))} className={`card flex flex-col justify-between gap-gutter-md p-gutter-lg cursor-pointer hover:border-primary/50 transition-colors ${r.place === 'game' ? '!border-primary/50 glow' : ''}`}>
           <div className="flex flex-col gap-gutter-sm"><div className="flex items-start justify-between gap-gutter-md"><h2 className="font-headline text-headline-md break-words min-w-0">{r.name}</h2><span className={`shrink-0 px-gutter-sm py-gutter-xs rounded-full border font-mono text-mono-sm ${r.place === 'library' ? 'border-outline-variant text-on-surface-variant' : 'bg-primary-container border-primary/40 text-on-primary-container'}`}>{PLACE[r.place]}</span></div>
             <span className="mono">{r.file} · {mb(r.size)} · змін: {r.changes}</span><Target r={r} red={red} />
             {r.problem && <p className="text-warning text-body-sm">{PROBLEM[r.problem]}</p>}</div>
@@ -121,7 +122,7 @@ export function ReduxList({ red, running, open: go }: { red: Red; running: boole
 }
 
 type Item = { archive: string; path: string; size: number };
-type Tab = 'guns' | 'tex' | 'files';
+type Tab = 'guns' | 'tex' | 'files' | (string & {});
 const MAX = 200;
 
 export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, project }: { back: Back; r: Redux; red: Red; inst: ReturnType<typeof useInstall>; running: boolean; say: Say; changed: () => void; project: (id: string) => void }) {
@@ -144,15 +145,18 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
   const fail = useCallback((e: unknown) => say(String(e), true), [say]);
   const lock = busy || !!red.busy || (r.place !== 'library' && running);
   useEffect(() => {
-    api.reduxIndex(r.id).then((i) => { setX(i); setTab((t) => (t === 'guns' && !i.weapons.length ? 'tex' : t)); setGun((g) => g ?? i.weapons.find((w) => !isPart(w.name)) ?? i.weapons[0] ?? null); }).catch((e) => setErr(String(e)));
+    api.reduxIndex(r.id).then((i) => { setX(i); setTab((t) => (t !== 'guns' || i.weapons.length ? t : KINDS.find((k) => i.files.some(([a, p]) => kindOf(i.archives[a], p) === k.id))?.id ?? 'tex')); setGun((g) => g ?? i.weapons.find((w) => !isPart(w.name)) ?? i.weapons[0] ?? null); }).catch((e) => setErr(String(e)));
   }, [r.id, r.place]);
   useEffect(() => { api.reduxChanges(r.id).then(setChanges).catch(() => {}); }, [r.id, r.place, rev]);
 
   const items = useMemo(() => (x?.files ?? []).map(([a, path, size]) => ({ archive: x!.archives[a], path, size })), [x]);
+  // Розділи: мінікарта, приціл, погода тощо. Показуємо лише ті, що є в цьому файлі.
+  const kinds = useMemo(() => { const m = new Map<string, Item[]>(); for (const i of items) { const k = kindOf(i.archive, i.path); if (k) m.set(k, [...(m.get(k) ?? []), i]); } return m; }, [items]);
+  const kind = KINDS.find((k) => k.id === tab);
   const isTex = (i: Item) => /\.(ytd|png|jpe?g)$/i.test(i.path);
   const nTex = useMemo(() => items.filter(isTex).length, [items]);
   const needle = q.trim().toLowerCase();
-  const found = useMemo(() => items.filter((i) => isTex(i) === (tab === 'tex') && `${i.archive}/${i.path}`.toLowerCase().includes(needle)), [items, tab, needle]);
+  const found = useMemo(() => (kinds.get(tab) ?? items.filter((i) => isTex(i) === (tab === 'tex'))).filter((i) => `${i.archive}/${i.path}`.toLowerCase().includes(needle)).sort((a, b) => (kinds.has(tab) ? +isTex(b) - +isTex(a) : 0)), [items, kinds, tab, needle]);
   const guns = (x?.weapons ?? []).filter((g) => `${g.name} ${fullName(g.name)} ${x!.archives[g.archive]} ${g.dir}`.toLowerCase().includes(needle));
 
   const change = async (i: Item, w: { texture?: string; from?: string; text?: string }) => {
@@ -185,7 +189,7 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
     setBusy(false);
   };
   const flip = (ids: string[], on: boolean) => setPicked((p) => { const n = new Set(p); for (const i of ids) if (on) n.add(i); else n.delete(i); return n; });
-  const chip = (k: Tab, t: string, n: number) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${tab === k ? 'bg-primary-container border-primary/60 text-on-primary-container' : 'bg-surface-container-high/80 border-outline-variant text-on-surface-variant hover:border-primary/50'}`}>{t} ({n})</button>;
+  const chip = (k: Tab, t: string, n: number) => <button key={k} aria-pressed={tab === k} onClick={() => { setTab(k); setItem(null); }} className={`btn px-gutter-md py-1.5 !rounded-full text-label-sm border ${tab === k ? 'bg-primary-container border-primary/60 text-on-primary-container' : 'bg-surface-container-high/80 border-outline-variant text-on-surface-variant hover:border-primary/50'}`}>{t} ({n})</button>;
   const line = (key: string, on: boolean, go: () => void, a: ReactNode, b: string) => <button key={key} aria-pressed={on} onClick={go} className={`flex flex-col items-start px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-all">{a}</span><span className="mono break-all">{b}</span></button>;
   const scene = useCallback((id: string) => { const [a, d, w, e] = id.split('|'); return api.reduxScene(r.id, a, d, w, e ? e.split(',').map((v) => v.split(':') as [string, string]) : []); }, [r.id]);
   // На одному кріпленні показуємо один обвіс, а камуфляжі не накладаємо.
@@ -209,7 +213,7 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
       {err ? <p role="alert" className="card !border-error/50 p-gutter-lg text-error break-words">{err}</p> : !x ? <p className="py-section text-center text-on-surface-variant">Розбираємо на файли…</p> : (
         <>
           <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md">
-            <div role="group" aria-label="Що показати" className="flex flex-wrap gap-gutter-sm">{chip('guns', 'Зброя', x.weapons.length)}{chip('tex', 'Текстури', nTex)}{chip('files', 'Інші файли', items.length - nTex)}</div>
+            <div role="group" aria-label="Що показати" className="flex flex-wrap gap-gutter-sm">{(!!x.weapons.length || !kinds.size) && chip('guns', 'Зброя', x.weapons.length)}{KINDS.filter((k) => kinds.has(k.id)).map((k) => chip(k.id, k.name, kinds.get(k.id)!.length))}{chip('tex', kinds.size ? 'Усі текстури' : 'Текстури', nTex)}{chip('files', 'Інші файли', items.length - nTex)}</div>
             <div className="relative w-full md:w-80"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук у файлі" className="field !pl-10" placeholder={tab === 'files' ? 'Наприклад, visualsettings' : 'Назва або архів'} value={q} onChange={(e) => setQ(e.target.value)} /></div>
           </section>
           {!!x.locked.length && <section role="alert" className="card !border-warning/50 flex flex-col gap-gutter-xs p-gutter-md"><h2 className="font-label text-label-lg text-warning">Не вдалося прочитати вкладених архівів: {x.locked.length}</h2>{x.locked.slice(0, 6).map((l) => <p key={l.path} className="text-body-sm break-words select-text"><span className="mono">{l.path}</span>: {l.why}</p>)}</section>}
@@ -234,7 +238,8 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
                 <div className="h-[360px] flex"><Preview id={look} rev={rev} load={scene} shoot={shoot} /></div>
                 {[...gun.files].sort((a, b) => +/\.ydr$/i.test(a) - +/\.ydr$/i.test(b)).map((f) => <Textures key={f} r={r} i={{ archive: x.archives[gun.archive], path: f, size: 0 }} rev={rev} lock={lock} change={change} say={say} />)}
               </> : <Empty t="Виберіть зброю зі списку." />)
-                : item && isTex(item) === (tab === 'tex') ? (tab === 'tex' ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
+                : kind && (!item || !found.includes(item)) ? <Overview key={kind.id} r={r} kind={kind} items={kinds.get(kind.id)!} rev={rev} pick={setItem} />
+                : item && (kind || isTex(item) === (tab === 'tex')) ? (isTex(item) ? <Textures key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} /> : <File key={item.archive + item.path} r={r} i={item} rev={rev} lock={lock} change={change} say={say} />)
                 : <Empty t={tab === 'tex' ? 'Виберіть файл текстур зі списку.' : 'Виберіть файл зі списку. Текстові можна редагувати просто тут.'} />}
             </article>
           </section>
@@ -249,6 +254,28 @@ export function ReduxScreen({ back: leave, r, red, inst, running, say, changed, 
       {every && <Modal title="Поставити всі скіни?" onClose={() => setEvery(false)}><p>HUD+ поставить у гру скінів: {x!.weapons.length}. Вони з'являться в «Моїх модах» одним паком, і будь-який можна буде вимкнути.</p><p className="text-on-surface-variant">Якщо на цю зброю вже стоїть інший мод, видно буде новий.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setEvery(false)}>Скасувати</button><button className="btn-1" onClick={() => void put(x!.weapons, true)}>Поставити всі</button></div></Modal>}
       {undo && <Modal title="Повернути все?" onClose={() => setUndo(false)}><p>Буде скасовано змін: {changes.length}, разом зі змінами модів і проєктів у цьому файлі. Він стане таким, яким HUD+ його отримав.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={() => void back(true)}>Повернути все</button></div></Modal>}
     </main>
+  );
+}
+/** Перша сторінка розділу: що тут лежить, а для карти ще й складена з шматків картинка. */
+function Overview({ r, kind, items, rev, pick }: { r: Redux; kind: Kind; items: Item[]; rev: number; pick: (i: Item) => void }) {
+  const tiles = kind.id === 'map' ? items.flatMap((i) => { const t = mapTile(i.path); return t ? [{ ...t, i }] : []; }) : [];
+  const sets = [...new Set(tiles.map((t) => `${t.i.archive}|${t.set}`))];
+  const [pics, setPics] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let live = true;
+    void (async () => { for (const t of tiles) { const x = await api.reduxTextures(r.id, t.i.archive, t.i.path).catch(() => []); if (!live) return; if (x[0]) setPics((p) => ({ ...p, [`${t.i.archive}|${t.i.path}`]: x[0].image })); } })();
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [r.id, items, rev]);
+  return (
+    <section className="flex flex-col gap-gutter-md">
+      <div><h2 className="font-headline text-headline-md">{kind.name}</h2><p className="text-on-surface-variant">{kind.hint} {sets.length ? 'Натисніть на шматок карти, щоб його замінити або зберегти.' : 'Виберіть файл зі списку: текстури видно одразу, текстові файли можна редагувати.'}</p></div>
+      <div className="flex flex-wrap gap-gutter-lg">{sets.map((s) => (
+        <figure key={s} className="flex flex-col gap-gutter-sm w-[300px]">
+          <div className="checker grid grid-cols-2 rounded-md overflow-hidden border border-outline-variant/60" style={{ aspectRatio: '2 / 3' }}>{[0, 1, 2].flatMap((row) => [0, 1].map((col) => { const t = tiles.find((t) => `${t.i.archive}|${t.set}` === s && t.row === row && t.col === col), src = t && pics[`${t.i.archive}|${t.i.path}`]; return t ? <button key={`${row}${col}`} aria-label={fileName(t.i.path)} title={fileName(t.i.path)} onClick={() => pick(t.i)} className="relative overflow-hidden hover:outline hover:outline-2 hover:-outline-offset-2 hover:outline-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">{src && <img src={src} alt="" className="w-full h-full object-cover" />}</button> : <span key={`${row}${col}`} className="flex items-center justify-center text-body-sm text-outline">немає</span>; }))}</div>
+          <figcaption><span className="block font-label text-label-lg">{s.endsWith('_sea') ? 'Карта з морем' : 'Карта'}</span><span className="mono break-all">{s.split('|')[0]}</span></figcaption>
+        </figure>))}</div>
+    </section>
   );
 }
 const Empty = ({ t }: { t: string }) => <p className="m-auto text-center text-on-surface-variant">{t}</p>;

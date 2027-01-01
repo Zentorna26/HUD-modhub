@@ -2,6 +2,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileName, mb, role, shortPath, type Project, type Standard, type Status, type View } from './api';
+import { GlowPanel, useGlow } from './Glow';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
 import { Head, Icon, Modal, Switch, Ticks, type Back } from './ui';
@@ -34,6 +35,7 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
   const [ask, setAsk] = useState<string[]>([]);
   const [pack, setPack] = useState(false);
   const shoot = useRef<Shoot | null>(null);
+  const glow = useGlow('project', p.id, true, rev);
   const [undo, setUndo] = useState(false);
   const fail = useCallback((e: unknown) => say(String(e), true), [say]);
   const refresh = useCallback(() => { api.view(p.id).then(setView).catch(fail); setRev((r) => r + 1); }, [p.id, fail]);
@@ -148,7 +150,8 @@ export function ProjectScreen({ p, status, author, running, reload, say, back }:
           <header className="flex flex-wrap items-center justify-between gap-gutter-sm"><h2 className="font-headline text-headline-md">Перегляд</h2>
             {!noStd && <div role="group" aria-label="Що показувати" className="flex gap-gutter-xs p-gutter-xs rounded-full border border-outline-variant/60 bg-surface-container-low">{([['std', 'Стандартна'], ['mine', own ? 'Мій скін' : 'Зараз у грі']] as const).map(([k, t]) => <button key={k} aria-pressed={now === k} onClick={() => setSide(k)} className={`btn px-gutter-md py-1 !rounded-full text-label-sm border ${now === k ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}>{t}</button>)}</div>}
           </header>
-          {view && <Preview id={p.id} rev={rev} load={now === 'std' ? api.standardScene : api.scene} shoot={shoot} />}
+          {view && <Preview id={p.id} rev={rev} load={now === 'std' ? api.standardScene : api.scene} shoot={shoot} glow={now === 'std' ? undefined : glow.values} hot={now === 'std' ? null : glow.hot} found={glow.setFound} />}
+          {now === 'mine' && <div className="flex flex-col max-h-[300px] empty:hidden"><GlowPanel g={glow} active={p.auto} running={running} say={say} saved={reload} /></div>}
           <p className="mono">{now === 'std' && std ? `Стандартні файли: ${shortPath(std.from)}` : 'Крутіть мишею, наближуйте коліщатком'}</p>
         </article>
       </section>

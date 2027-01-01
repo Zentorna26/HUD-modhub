@@ -19,6 +19,9 @@ pub struct Installed {
     pub manifest: Manifest,
     pub enabled: bool,
     pub archive: PathBuf,
+    /// Сила світіння, яку гравець змінив під себе.
+    #[serde(default)]
+    pub glow: crate::glow::Glow,
 }
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Item {
@@ -135,10 +138,10 @@ pub fn files(app: &AppHandle, id: &str) -> Result<Vec<PathBuf>> { pack::contents
 pub fn stack(app: &AppHandle, c: &Config, archive: &Path) -> Result<Vec<Vec<PathBuf>>> {
     let dir = root(app)?;
     let mut all = vec![];
-    for m in c.mods.iter().filter(|m| m.enabled && m.archive == archive) { all.push(pack::contents(&dir.join(&m.manifest.id))?) }
+    for m in c.mods.iter().filter(|m| m.enabled && m.archive == archive) { all.push(crate::glow::bake(app, pack::contents(&dir.join(&m.manifest.id))?, &m.glow)?) }
     let mut own: Vec<_> = c.projects.iter().filter(|p| p.auto && p.archive == archive).collect();
     own.sort_by_key(|p| p.top);
-    for p in own { all.push(hudplus::project::files(&p.dir).unwrap_or_default()) }
+    for p in own { all.push(crate::glow::bake(app, hudplus::project::files(&p.dir).unwrap_or_default(), &p.glow)?) }
     Ok(all)
 }
 /// Що зміниться в архіві з таким списком модів. `extra`: файли, які щойно вимкнули або прибрали.
@@ -195,7 +198,7 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
             for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, home.join(f.file_name().unwrap()))?; }
             let mut next = cfg.clone();
             let old = prev.map(|i| next.mods.remove(i));
-            let new = Installed { manifest: m.clone(), enabled: true, archive: archive.clone() };
+            let new = Installed { manifest: m.clone(), enabled: true, archive: archive.clone(), glow: old.as_ref().map(|o| o.glow.clone()).unwrap_or_default() };
             let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.is_none() { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
             next.mods.insert(at, new);
             let names: Vec<PathBuf> = touched.iter().map(PathBuf::from).collect();
@@ -228,7 +231,7 @@ pub fn mod_add(app: AppHandle, s: State<App>, id: Option<String>, path: Option<P
         let _ = fs::remove_dir_all(&staged);
         let name = m.name.clone();
         // Архів шукаємо, коли мод увімкнуть: до того гра може змінитися.
-        s.edit(|c| { c.mods.push(Installed { manifest: m, enabled: false, archive: PathBuf::new() }); Ok(()) })?;
+        s.edit(|c| { c.mods.push(Installed { manifest: m, enabled: false, archive: PathBuf::new(), glow: Default::default() }); Ok(()) })?;
         Ok(name)
     })())
 }
@@ -298,10 +301,12 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
                 let put = (|| -> Result<()> { fs::create_dir_all(&dir)?; for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, dir.join(f.file_name().unwrap()))?; } Ok(()) })();
                 if let Err(e) = put { let _ = fs::remove_dir_all(&dir); if old.exists() { fs::rename(&old, &dir)? } return Err(e) }
                 let _ = fs::remove_dir_all(&old);
-                if let Some(x) = prev.map(|p| next.mods.remove(p)).filter(|x| x.enabled) { todo.entry(x.archive).or_default().extend(touched.clone()) }
+                let prev = prev.map(|p| next.mods.remove(p));
+                let glow = prev.as_ref().map(|x| x.glow.clone()).unwrap_or_default();
+                if let Some(x) = prev.filter(|x| x.enabled) { todo.entry(x.archive).or_default().extend(touched.clone()) }
                 if on { todo.entry(archive.clone()).or_default().extend(touched) }
                 fresh.insert(m.id.clone());
-                next.mods.push(Installed { manifest: m, enabled: on, archive });
+                next.mods.push(Installed { manifest: m, enabled: on, archive, glow });
                 Ok(())
             };
             if let Err(e) = one() { out.failed.push(format!("{title}: {e:#}")) } else { out.done += 1 }
@@ -436,7 +441,7 @@ pub fn project_pack(app: AppHandle, s: State<App>, id: String, draft: Draft, to:
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp)?;
         let own = hudplus::project::files(&p.dir)?;
-        let mut files: Vec<PathBuf> = own.iter().filter(|f| crate::ext(f) != "png").cloned().collect();
+        let mut files = crate::glow::bake(&app, own.iter().filter(|f| crate::ext(f) != "png").cloned().collect(), &p.glow)?;
         let ytds = crate::ytds(&r, &p.weapon)?;
         for t in &draft.textures {
             if let Some(f) = own.iter().find(|f| crate::ext(f) == "png" && crate::clean(f) == t.to_lowercase()) { files.push(f.clone()); continue }

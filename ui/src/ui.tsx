@@ -17,7 +17,7 @@ import sync from '@material-symbols/svg-400/outlined/sync.svg?raw';
 import upload from '@material-symbols/svg-400/outlined/upload.svg?raw';
 import warning from '@material-symbols/svg-400/outlined/warning.svg?raw';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 
 const ICONS = { add, back, down, box, download, check, close, delete: deleteI, folder, history, layers, library, radar, search, settings, sync, upload, warning };
 export type IconName = keyof typeof ICONS;
@@ -65,6 +65,9 @@ export type Back = { to: string; go: () => void };
 export const Tick = ({ on, set, label, disabled }: { on: boolean; set: (v: boolean) => void; label: string; disabled?: boolean }) => (
   <input type="checkbox" className="check shrink-0" aria-label={label} checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} />
 );
+
+/** Натиснути можна будь-де на картці, крім її кнопок. З клавіатури картку відкриває кнопка «Відкрити». */
+export const wholeCard = (go: () => void) => ({ onClick: (e: MouseEvent<HTMLElement>) => { if (!(e.target as HTMLElement).closest('button, select, input, a, label') && !getSelection()?.toString()) go(); } });
 
 /** Вимикач із підписом стану. */
 export const Switch = ({ on, set, label, disabled, children }: { on: boolean; set: (v: boolean) => void; label: string; disabled?: boolean; children?: ReactNode }) => (

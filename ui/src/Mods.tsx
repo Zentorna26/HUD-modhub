@@ -3,6 +3,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, category, CATEGORIES, mb, newer, weaponName, type Mod, type PackInfo } from './api';
 import { bySection, fullName } from './parts';
+import { GlowPanel, useGlow } from './Glow';
 import { Preview } from './Preview';
 import { Head, Icon, Modal, Tick, Ticks, type Back } from './ui';
 
@@ -144,6 +145,7 @@ export function Catalog({ items, packs, error, loading, inst, running, open: go,
 
 export function ModPage({ back, m, inst, running, say, changed }: { back: Back; m: Mod; inst: Inst; running: boolean; say: Say; changed: () => void }) {
   const [show, setShow] = useState(!!m.installed);
+  const glow = useGlow('mod', m.id, !!m.installed, m.installed ?? '');
   const tex = Object.keys(m.files).filter((f) => f.includes('/')).map((f) => f.split('/')[1]);
   return (
     <main className="flex flex-col gap-gutter-lg">
@@ -151,7 +153,7 @@ export function ModPage({ back, m, inst, running, say, changed }: { back: Back; 
       <section className="grid lg:grid-cols-12 gap-gutter-lg items-start">
         <article className="card lg:col-span-8 flex flex-col gap-gutter-md p-gutter-lg min-h-[460px]">
           <header className="flex items-center justify-between"><h2 className="font-headline text-headline-md">Перегляд</h2>{show && <span className="mono">Крутіть мишею, наближуйте коліщатком</span>}</header>
-          {show ? <Preview id={m.id} rev={0} load={api.modScene} /> : <div className="relative flex-1 min-h-[340px] rounded-md overflow-hidden border border-outline-variant/40"><Cover m={m} className="absolute inset-0 w-full h-full" /><button className="btn-2 absolute bottom-4 left-1/2 -translate-x-1/2 !bg-surface-container-high" onClick={() => setShow(true)}><Icon n="box" />Показати у 3D, завантажить {mb(m.size)}</button></div>}
+          {show ? <><div className="flex min-h-[360px]"><Preview id={m.id} rev={0} load={api.modScene} glow={glow.values} hot={glow.hot} found={glow.setFound} /></div><GlowPanel g={glow} active={m.enabled} running={running} say={say} saved={changed} /></> : <div className="relative flex-1 min-h-[340px] rounded-md overflow-hidden border border-outline-variant/40"><Cover m={m} className="absolute inset-0 w-full h-full" /><button className="btn-2 absolute bottom-4 left-1/2 -translate-x-1/2 !bg-surface-container-high" onClick={() => setShow(true)}><Icon n="box" />Показати у 3D, завантажить {mb(m.size)}</button></div>}
         </article>
         <div className="lg:col-span-4 flex flex-col gap-gutter-lg">
           <article className="card relative flex flex-col gap-gutter-md p-gutter-lg !border-primary/50 glow"><Ticks />
