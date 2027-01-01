@@ -89,17 +89,18 @@ export function Preview({ id, rev, load: read, shoot }: { id: string; rev: numbe
       for (const p of s.parts) for (const m of p.model.meshes) {
         const map = m.diffuse ? tex.get(m.diffuse.toLowerCase()) : undefined;
         const bump = m.normal ? tex.get(m.normal.toLowerCase()) : undefined;
-        if (!map) continue;
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(m.positions, 3));
         g.setAttribute('normal', new THREE.Float32BufferAttribute(m.normals, 3));
         g.setAttribute('uv', new THREE.Float32BufferAttribute(m.uvs, 2));
         g.setIndex(m.indices);
-        const decal = m.diffuse!.toLowerCase().includes('decal');
-        map.colorSpace = THREE.SRGBColorSpace;
-        const mat = new THREE.MeshStandardMaterial({ map, normalMap: bump, normalScale: new THREE.Vector2(1, -1), metalness: 0.1, roughness: 0.55, transparent: decal, depthWrite: !decal, polygonOffset: decal, polygonOffsetFactor: -2, side: THREE.DoubleSide });
+        const decal = !!m.diffuse?.toLowerCase().includes('decal');
+        // Текстуру не знайшли: показуємо форму сірою, а наліпку пропускаємо.
+        if (!map && decal) continue;
+        if (map) map.colorSpace = THREE.SRGBColorSpace;
+        const mat = new THREE.MeshStandardMaterial({ map: map ?? null, color: map ? 0xffffff : 0x6b7572, normalMap: bump ?? null, normalScale: new THREE.Vector2(1, -1), metalness: 0.1, roughness: 0.55, transparent: decal, depthWrite: !decal, polygonOffset: decal, polygonOffsetFactor: -2, side: THREE.DoubleSide });
         // Альфа основної текстури керує фарбуванням, а не прозорістю.
-        if (!decal) mat.onBeforeCompile = (x) => { x.fragmentShader = x.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a = 1.0;'); };
+        if (map && !decal) mat.onBeforeCompile = (x) => { x.fragmentShader = x.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a = 1.0;'); };
         const o = new THREE.Mesh(g, mat);
         o.position.set(...p.at);
         t.group.add(o);

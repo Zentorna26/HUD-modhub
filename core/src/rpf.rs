@@ -3,6 +3,7 @@
 //! Підтримує вкладені архіви: dlc.rpf/x64/models/cdimages/weapons.rpf/файл.ytd
 use crate::{journal::{Journal, Patch}, keys};
 use anyhow::{bail, ensure, Context, Result};
+use std::collections::BTreeMap;
 use std::fs::File;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -348,4 +349,63 @@ impl Rpf {
         }
         Ok(id)
     }
+}
+
+/// Складає окремі файли у відкритий архів, щоб переглядати їх так само, як решту.
+/// Архів призначений лише для бібліотеки HUD+, у гру цілком він не потрапляє.
+pub fn build(files: &[(String, PathBuf)], to: &Path) -> Result<()> {
+    enum Node<'a> { Dir(BTreeMap<String, Node<'a>>), File(&'a Path) }
+    let mut root = BTreeMap::new();
+    for (name, p) in files {
+        let mut d = &mut root;
+        let (dirs, leaf) = name.rsplit_once('/').unwrap_or(("", name));
+        for x in dirs.split('/').filter(|x| !x.is_empty()) {
+            d = match d.entry(x.to_string()).or_insert_with(|| Node::Dir(BTreeMap::new())) { Node::Dir(d) => d, Node::File(_) => bail!("{name}: файл і папка мають однакову назву") };
+        }
+        d.insert(leaf.to_string(), Node::File(p));
+    }
+    // Записи папки мають іти підряд, тому обходимо дерево в ширину.
+    let root = Node::Dir(root);
+    let mut flat: Vec<(&str, &Node, u32)> = vec![("", &root, 0)];
+    let mut i = 0;
+    while i < flat.len() {
+        if let Node::Dir(d) = flat[i].1 { flat[i].2 = flat.len() as u32; flat.extend(d.iter().map(|(n, x)| (n.as_str(), x, 0))) }
+        i += 1;
+    }
+    let (mut names, mut at) = (vec![0u8], BTreeMap::from([("", 0u64)]));
+    for (n, ..) in &flat { if !at.contains_key(n) { at.insert(n, names.len() as u64); names.extend(n.as_bytes()); names.push(0) } }
+    ensure!(names.len() < 0xFFFF, "забагато файлів для одного архіву");
+    let head = up((16 + flat.len() * 16 + names.len()) as u64);
+    let mut f = File::create(to)?;
+    f.set_len(head)?;
+    f.seek(SeekFrom::Start(head))?;
+    let (mut rows, mut off) = (vec![], head);
+    for (n, x, first) in &flat {
+        match x {
+            Node::Dir(d) => for v in [at[n] as u32, DIR, *first, d.len() as u32] { rows.extend(v.to_le_bytes()) },
+            Node::File(p) => {
+                let mut b = std::fs::read(p)?;
+                let len = b.len() as u64;
+                ensure!(len < u32::MAX as u64 && off / BLOCK < 0x7F_FFFF, "файли завеликі для одного архіву");
+                if len > 16 && &b[..4] == RSC7 {
+                    rows.extend((at[n] | len.min(MAX_RES as u64) << 16 | (off / BLOCK) << 40 | 1 << 63).to_le_bytes());
+                    rows.extend(&b[8..16]);
+                    if len >= MAX_RES as u64 { (b[7], b[14], b[5], b[2]) = (len as u8, (len >> 8) as u8, (len >> 16) as u8, (len >> 24) as u8) }
+                } else {
+                    rows.extend((at[n] | (off / BLOCK) << 40).to_le_bytes());
+                    rows.extend((len as u32).to_le_bytes());
+                    rows.extend(0u32.to_le_bytes());
+                }
+                b.resize(up(len) as usize, 0);
+                f.write_all(&b)?;
+                off += b.len() as u64;
+            }
+        }
+    }
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(b"7FPR")?;
+    for v in [flat.len() as u32, names.len() as u32, OPEN] { f.write_all(&v.to_le_bytes())? }
+    f.write_all(&rows)?;
+    f.write_all(&names)?;
+    Ok(f.sync_all()?)
 }

@@ -65,6 +65,8 @@ struct App {
     key_work: Mutex<()>,
     /// Одночасно архів змінює лише одна операція.
     op: Mutex<()>,
+    /// Де в грі лежить зброя: щоб не шукати заново для кожного скіна з пака.
+    guns: Mutex<Option<Vec<scan::Weapon>>>,
 }
 
 type Res<T> = std::result::Result<T, String>;
@@ -106,6 +108,9 @@ fn clean(p: &Path) -> String {
         Some(i) if s.ends_with(')') && s[i + 2..s.len() - 1].chars().all(|c| c.is_ascii_digit()) => s[..i].to_string(),
         _ => s,
     }
+}
+fn stem(p: &Path) -> String {
+    p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 fn ext(p: &Path) -> String {
     p.extension().unwrap_or_default().to_string_lossy().to_lowercase()
@@ -168,12 +173,12 @@ fn boot(s: State<App>) -> Boot {
 #[tauri::command(async)]
 fn detect_game(app: AppHandle, s: State<App>) -> Res<Option<PathBuf>> {
     let g = scan::find_game();
-    if g.is_some() { say(s.edit(|c| { c.game = g.clone(); Ok(()) }))?; std::thread::spawn(move || load_keys(&app)); }
+    if g.is_some() { say(s.edit(|c| { c.game = g.clone(); Ok(()) }))?; *s.guns.lock().unwrap() = None; std::thread::spawn(move || load_keys(&app)); }
     Ok(g)
 }
 #[tauri::command(async)]
 fn set_game(app: AppHandle, s: State<App>, path: PathBuf) -> Res<()> {
-    say((|| { ensure!(scan::is_game(&path), "у цій папці немає GTA5.exe"); s.edit(|c| { c.game = Some(path); Ok(()) })?; std::thread::spawn(move || load_keys(&app)); Ok(()) })())
+    say((|| { ensure!(scan::is_game(&path), "у цій папці немає GTA5.exe"); s.edit(|c| { c.game = Some(path); Ok(()) })?; *s.guns.lock().unwrap() = None; std::thread::spawn(move || load_keys(&app)); Ok(()) })())
 }
 #[tauri::command(async)]
 fn scan_weapons(app: AppHandle, path: PathBuf) -> Res<scan::Scan> {
@@ -259,22 +264,32 @@ fn data_url(im: image::RgbaImage) -> Result<String> {
     im.write_to(&mut b, image::ImageFormat::Png)?;
     Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b.into_inner())))
 }
-/// Модель із гри та текстури: спершу з `own`, інакше з архіву.
-fn scene_of(r: &Rpf, weapon: &str, own: &[PathBuf]) -> Result<Scene> {
-    let load = |n: String| r.entries().iter().find(|e| e.path.rsplit('/').next().unwrap().eq_ignore_ascii_case(&n)).map(|e| Model::parse(&r.read(e)?)).transpose();
+/// Модель і текстури. Спершу шукаємо в `own` (файли на диску), далі в архівах по порядку.
+/// Поруч з архівом вказано папку в ньому, якій віддаємо перевагу.
+fn scene_of(from: &[(&Rpf, &str)], weapon: &str, own: &[PathBuf]) -> Result<Scene> {
+    let load = |n: String| -> Result<Option<Model>> {
+        if let Some(f) = own.iter().find(|f| f.file_name().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&n))) { return Model::parse(&fs::read(f)?).map(Some) }
+        for (r, dir) in from {
+            let mut v: Vec<_> = r.entries().iter().filter(|e| e.name().eq_ignore_ascii_case(&n)).collect();
+            v.sort_by_key(|e| !e.path.starts_with(dir));
+            if let Some(e) = v.first() { return Model::parse(&r.read(e)?).map(Some) }
+        }
+        Ok(None)
+    };
     let body = match load(format!("{weapon}_hi.ydr"))? { Some(m) => m, None => load(format!("{weapon}.ydr"))?.context("у цьому архіві немає моделі зброї, тому 3D-перегляд недоступний")? };
     let clip = body.bones.iter().find(|b| b.name.eq_ignore_ascii_case("WAPClip")).map(|b| b.position);
     let mut parts = vec![Part { model: body, at: [0.0; 3] }];
-    if let (Some(at), Some(model)) = (clip, load(format!("{weapon}_mag1.ydr"))?) { parts.push(Part { model, at }) }
-    let mut files = ytds(r, weapon)?;
-    for f in own.iter().filter(|f| ext(f) == "ytd") { files.insert(0, (String::new(), Ytd::parse(&fs::read(f)?)?)) }
+    if let (Some(at), Ok(Some(model))) = (clip, load(format!("{weapon}_mag1.ydr"))) { parts.push(Part { model, at }) }
+    // Кожен наступний набір використовуємо, лише якщо в попередніх текстури немає.
+    let mut sets: Vec<Vec<Ytd>> = vec![own.iter().filter(|f| ext(f) == "ytd").map(|f| Ytd::parse(&fs::read(f)?)).collect::<Result<_>>()?];
+    for (r, _) in from { sets.push(ytds(r, weapon)?.into_iter().map(|x| x.1).collect()) }
     let mut textures = HashMap::new();
     for n in parts.iter().flat_map(|p| &p.model.meshes).flat_map(|m| [&m.diffuse, &m.normal]).flatten() {
         let k = n.to_lowercase();
         if textures.contains_key(&k) { continue }
         let im = match own.iter().find(|f| ext(f) == "png" && clean(f) == k) {
             Some(f) => Some(image::open(f)?.to_rgba8()),
-            None => files.iter().flat_map(|(_, y)| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0)),
+            None => sets.iter().find_map(|s| s.iter().flat_map(|y| y.textures.iter().map(move |t| (y, t))).filter(|(_, t)| t.name.eq_ignore_ascii_case(&k)).max_by_key(|(_, t)| t.width.min(1024)).map(|(y, t)| y.image(t, 0))),
         };
         if let Some(im) = im { textures.insert(k, data_url(im)?); }
     }
@@ -282,7 +297,7 @@ fn scene_of(r: &Rpf, weapon: &str, own: &[PathBuf]) -> Result<Scene> {
 }
 #[tauri::command(async)]
 fn project_scene(s: State<App>, id: String) -> Res<Scene> {
-    say((|| { let p = s.project(&id)?; let _g = s.op.lock().unwrap(); scene_of(&open(&p.archive)?, &p.weapon, &project::files(&p.dir)?) })())
+    say((|| { let p = s.project(&id)?; let _g = s.op.lock().unwrap(); scene_of(&[(&open(&p.archive)?, "")], &p.weapon, &project::files(&p.dir)?) })())
 }
 
 fn copy_in(from: &Path, to: &Path) -> Result<()> {
@@ -494,7 +509,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

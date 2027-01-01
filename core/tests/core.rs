@@ -397,3 +397,33 @@ fn edit_under_mod() {
     while Journal::new(&f).rollback_last().unwrap().is_some() {}
     assert!(fs::read(&f).unwrap() == before);
 }
+
+/// Розсипані файли з ZIP складаються в архів, а модель із пака ставиться й знімається разом із текстурою.
+#[test]
+fn loose_files_and_models() {
+    let d = dir("loose");
+    let w = |n: &str, b: &[u8]| { let p = d.join(n); fs::write(&p, b).unwrap(); p };
+    let mut ydr = ytd("x", 3); ydr[4] = 165;
+    let mut big = b"RSC7".to_vec(); big.extend([13, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 0xD0]); big.resize(0x1234567, 9);
+    let list = vec![("red/w_gun.ytd".to_string(), w("a", &ytd("w_gun_tint", 9))), ("red/w_gun_hi.ydr".into(), w("b", &ydr)), ("blue/w_gun.ytd".into(), w("c", &ytd("w_gun_tint", 5))), ("big.ytd".into(), w("e", &big)), ("read me.txt".into(), w("f", b"hi"))];
+    let p = d.join("skins.rpf");
+    hudplus::rpf::build(&list, &p).unwrap();
+    let r = Rpf::open(&p).unwrap();
+    for (n, f) in &list { assert!(r.read(r.find(n).unwrap()).unwrap() == fs::read(f).unwrap(), "{n}") }
+    let g = d.join("weapons.rpf");
+    let old = ytd("m", 1);
+    fs::write(&g, rpf(&[("w_gun.ytd", ytd("w_gun_tint", 0)), ("w_gun_hi.ydr", old.clone())])).unwrap();
+    let mine = vec![w("w_gun.ytd", &ytd("w_gun_tint", 9)), w("w_gun_hi.ydr", &ydr)];
+    for (l, want) in [(vec![mine.clone()], &ydr), (vec![], &old)] {
+        let r = Rpf::open(&g).unwrap();
+        let b = Bases::new(&r, &g);
+        let t = targets(&r, &mine).unwrap();
+        assert_eq!(t.len(), 2);
+        let items = compose(&r, &b, &t.into_keys().collect(), &l).unwrap();
+        assert_eq!(items.len(), 2);
+        r.replace("t", &items).unwrap();
+        for (n, x) in &items { b.wrote(n, x).unwrap() }
+        let r = Rpf::open(&g).unwrap();
+        assert!(&r.read(r.find("w_gun_hi.ydr").unwrap()).unwrap() == want);
+    }
+}

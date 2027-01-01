@@ -3,6 +3,7 @@
 use crate::{data_url, ext, load_keys, mods::{self, MARK}, open, say, scan, scene_of, App, Config, Res, Scene};
 use anyhow::{bail, ensure, Context, Result};
 use hudplus::{game_running, journal::Journal, layers, rpf::{Kind, Rpf}, ytd::Ytd};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io::{Read, Write}, path::{Path, PathBuf}, time::SystemTime};
@@ -152,6 +153,7 @@ fn mend(app: &AppHandle, s: &App) -> Result<()> {
 }
 /// Записує нове місце редуксу та переводить туди його проєкти.
 fn moved(app: &AppHandle, s: &App, id: &str, place: Place) -> Result<()> {
+    *s.guns.lock().unwrap() = None;
     s.edit(|c| {
         let r = c.reduxes.iter().find(|r| r.id == id).context("редукс не знайдено")?.clone();
         let (l, t) = (lib(app, &r)?, spot(c, &r)?);
@@ -223,38 +225,167 @@ pub fn reduxes(app: AppHandle, s: State<App>) -> Res<Vec<Row>> {
 
 /// «update (1).rpf» → «update.rpf»: від назви залежить і розшифрування, і місце в грі.
 fn tidy(p: &Path) -> String { format!("{}.rpf", crate::clean(p)) }
+#[derive(Serialize, Default)]
+pub struct Added { ids: Vec<String>, /** Програми, скрипти та вкладені архіви, які HUD+ не бере. */ skipped: Vec<String> }
+/// Типи файлів гри, які має сенс показувати. Усе інше з ZIP не розпаковуємо.
+const GAME: [&str; 22] = ["ytd", "ydr", "ydd", "yft", "ypt", "ytyp", "ymap", "ybn", "ycd", "ymt", "ymf", "gfx", "gxt2", "awc", "rel", "dat", "xml", "meta", "txt", "ini", "cfg", "fxc"];
+
+#[allow(deprecated)]
+fn new_id() -> Result<String> {
+    // Кілька файлів з одного ZIP не мають отримати однаковий id.
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
+    let old = LAST.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |l| Some(now.max(l + 1))).unwrap();
+    Ok(format!("{:x}", now.max(old + 1)))
+}
+fn short(s: &str) -> String { s.trim().chars().take(60).collect() }
+/// Куди в грі стає файл. dlc.rpf у грі багато: місце підказує папка, в якій він лежав.
+fn guess(all: &[String], file: &str, parent: &str) -> String {
+    let same: Vec<&String> = all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(file)).collect();
+    if let [t] = same[..] { return t.clone() }
+    let end = format!("/{}/{}", parent.to_lowercase(), file.to_lowercase());
+    same.into_iter().find(|t| t.to_lowercase().ends_with(&end)).cloned().unwrap_or_default()
+}
+fn push(s: &App, id: &str, name: String, file: String, target: String, place: Place) -> Result<()> {
+    s.edit(|c| { c.reduxes.push(Redux { id: id.into(), name: short(&name), file, target, place, names: String::new(), exe: String::new() }); Ok(()) })
+}
+
+/// Додає .rpf або ZIP (також .oiv). Із ZIP кожен .rpf стає окремим записом, а розсипані файли збираються в один.
 #[tauri::command(async)]
-pub fn redux_add(app: AppHandle, s: State<App>, path: PathBuf, name: String) -> Res<String> {
+pub fn redux_add(app: AppHandle, s: State<App>, path: PathBuf, name: String) -> Res<Added> {
     say((|| {
-        ensure!(ext(&path) == "rpf" && path.is_file(), "потрібен файл .rpf");
+        ensure!(path.is_file(), "файл не знайдено");
         load_keys(&app);
         let c = s.config.lock().unwrap().clone();
-        let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
-        let file = tidy(&path);
         let all = outer(&c);
+        let title = if name.trim().is_empty() { crate::stem(&path) } else { name.trim().to_string() };
+        match ext(&path).as_str() {
+            "rpf" => {}
+            "zip" | "oiv" => return unzip(&app, &s, &path, &title, &all),
+            "rar" | "7z" => bail!("HUD+ читає лише ZIP. Розпакуйте цей архів і перетягніть файли .rpf або збережіть його як ZIP"),
+            _ => bail!("потрібен файл .rpf або .zip"),
+        }
+        let (id, file) = (new_id()?, tidy(&path));
         let inside = c.game.as_ref().and_then(|g| Some(fs::canonicalize(&path).ok()?.strip_prefix(fs::canonicalize(g).ok()?).ok()?.to_string_lossy().replace('\\', "/")));
-        let name = if name.trim().is_empty() { file.clone() } else { name.trim().chars().take(60).collect() };
         if let Some(t) = inside {
             ensure!(!c.reduxes.iter().any(|r| r.place != Place::Library && r.target.eq_ignore_ascii_case(&t)), "цей файл гри вже є у списку");
             open(&path)?;
-            s.edit(|c| { c.reduxes.push(Redux { id: id.clone(), name, file, target: t, place: Place::Live, names: String::new(), exe: String::new() }); Ok(()) })?;
-            return Ok(id);
+            push(&s, &id, title, file, t, Place::Live)?;
+            return Ok(Added { ids: vec![id], ..Default::default() });
         }
-        let same: Vec<&String> = all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(&file)).collect();
-        // dlc.rpf у грі багато: місце підказує папка, в якій він лежав.
-        let parent = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().to_lowercase();
-        let target = if let [t] = same[..] { t.clone() } else { same.iter().find(|t| t.to_lowercase().ends_with(&format!("/{parent}/{}", file.to_lowercase()))).map(|t| t.to_string()).unwrap_or_default() };
+        let parent = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
         let dir = root(&app)?.join(&id);
         fs::create_dir_all(&dir)?;
         let to = dir.join(&file);
         let done = (|| {
             copy(&path, &to, &|p| { let _ = app.emit("redux-progress", p); })?;
             Rpf::open(&to)?;
-            s.edit(|c| { c.reduxes.push(Redux { id: id.clone(), name, file, target, place: Place::Library, names: String::new(), exe: String::new() }); Ok(()) })
+            let t = guess(&all, &file, &parent);
+            push(&s, &id, title, file, t, Place::Library)
         })();
         if done.is_err() { let _ = fs::remove_dir_all(&dir); }
-        done.map(|_| id)
+        done.map(|_| Added { ids: vec![id], ..Default::default() })
     })())
+}
+
+fn unzip(app: &AppHandle, s: &App, path: &Path, title: &str, all: &[String]) -> Result<Added> {
+    let mut z = zip::ZipArchive::new(fs::File::open(path)?).context("не вдалося відкрити ZIP: файл пошкоджено або завантажено не повністю")?;
+    let mut out = Added::default();
+    // (номер у ZIP, безпечний шлях)
+    let (mut rpfs, mut loose, mut total, mut extra) = (vec![], vec![], 0u64, 0u64);
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i)?;
+        if f.is_dir() { continue }
+        ensure!(!f.encrypted(), "архів захищено паролем. Розпакуйте його й додайте файли .rpf");
+        let n = f.name().replace('\\', "/");
+        let parts: Vec<&str> = n.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+        // Шляхи назовні не розпаковуємо ніколи.
+        ensure!(!n.starts_with('/') && !parts.iter().any(|x| *x == ".." || x.contains(':') || x.contains('\0')), "в архіві є небезпечний шлях: {n}");
+        let Some(l) = parts.last() else { continue };
+        if n.starts_with("__MACOSX") || l.starts_with('.') { continue }
+        let x = ext(Path::new(l));
+        if x == "rpf" { rpfs.push((i, parts.join("/"))) } else if GAME.contains(&x.as_str()) { loose.push((i, parts.join("/"))); extra += f.size() } else {
+            if ["exe", "dll", "asi", "bat", "cmd", "ps1", "vbs", "js", "lua", "cs", "msi", "scr", "zip", "rar", "7z", "oiv"].contains(&x.as_str()) { out.skipped.push(l.to_string()) }
+            continue;
+        }
+        total += f.size();
+    }
+    ensure!(!rpfs.is_empty() || loose.iter().any(|(_, n)| !["txt", "ini", "cfg", "xml"].contains(&ext(Path::new(n)).as_str())), "в архіві немає файлів гри (.rpf, .ytd, .ydr)");
+    let base = root(app)?;
+    fs::create_dir_all(&base)?;
+    room(&base, total + extra)?;
+    let (done, last) = (std::cell::Cell::new(0u64), std::cell::Cell::new(255u8));
+    let mut save = |i: usize, to: &Path| -> Result<()> {
+        let f = z.by_index(i).context("цей спосіб стиснення ZIP не підтримується")?;
+        let (len, name) = (f.size(), f.name().to_string());
+        let mut f = f.take(len + 1);
+        let mut w = fs::File::create(to)?;
+        let (mut buf, mut n) = (vec![0; 1 << 20], 0u64);
+        loop {
+            let k = f.read(&mut buf).with_context(|| format!("{name}: пошкоджено в архіві"))?;
+            if k == 0 { break }
+            w.write_all(&buf[..k])?;
+            n += k as u64;
+            done.set(done.get() + k as u64);
+            let p = (done.get() * 100 / total.max(1)).min(100) as u8;
+            if p != last.get() { last.set(p); let _ = app.emit("redux-progress", p); }
+        }
+        ensure!(n == len, "{name}: розмір не збігається з указаним в архіві");
+        Ok(w.sync_all()?)
+    };
+    let mut dirs = vec![];
+    let mut add = |file: &str, label: String, target: String, make: &mut dyn FnMut(&Path) -> Result<()>| -> Result<()> {
+        let id = new_id()?;
+        let dir = base.join(&id);
+        fs::create_dir_all(&dir)?;
+        dirs.push(dir.clone());
+        make(&dir.join(file))?;
+        out.ids.push(id.clone());
+        push(s, &id, label, file.into(), target, Place::Library)
+    };
+    let many = rpfs.len() + !loose.is_empty() as usize > 1;
+    let go = (|| -> Result<()> {
+        for (i, n) in &rpfs {
+            let file = tidy(Path::new(leaf(n)));
+            let parent = n.rsplit('/').nth(1).unwrap_or_default();
+            let label = if many { format!("{title}: {}", [parent, leaf(n)].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("/")) } else { title.to_string() };
+            add(&file, label, guess(all, &file, parent), &mut |to| { save(*i, to)?; Rpf::open(to).with_context(|| n.clone())?; Ok(()) })?;
+        }
+        if loose.is_empty() { return Ok(()) }
+        // Спільну верхню папку ховаємо, решта папок розрізняє варіанти скінів.
+        while let Some((d, _)) = loose[0].1.split_once('/').map(|(a, b)| (format!("{a}/"), b)) {
+            if !loose.iter().all(|(_, n)| n.starts_with(&d)) { break }
+            loose.iter_mut().for_each(|(_, n)| *n = n[d.len()..].to_string());
+        }
+        // Назви в одному архіві вміщують до 64 КБ.
+        let (mut groups, mut room) = (vec![vec![]], 60_000usize);
+        for x in &loose {
+            if room < x.1.len() + 1 { groups.push(vec![]); room = 60_000 }
+            room -= x.1.len() + 1;
+            groups.last_mut().unwrap().push(x);
+        }
+        let n = groups.len();
+        for (k, g) in groups.into_iter().enumerate() {
+            let label = format!("{title}{}{}", if many { ": окремі файли" } else { "" }, if n > 1 { format!(", частина {}", k + 1) } else { String::new() });
+            add("skins.rpf", label, String::new(), &mut |to| {
+                let tmp = to.with_file_name("tmp");
+                fs::create_dir_all(&tmp)?;
+                let mut v = vec![];
+                for (i, n) in &g { let f = tmp.join(i.to_string()); save(*i, &f)?; v.push((n.clone(), f)) }
+                hudplus::rpf::build(&v, to)?;
+                Ok(fs::remove_dir_all(&tmp)?)
+            })?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = go {
+        // Або весь ZIP, або нічого.
+        let ids = out.ids;
+        let _ = s.edit(|c| { c.reduxes.retain(|r| !ids.contains(&r.id)); Ok(()) });
+        for d in dirs { let _ = fs::remove_dir_all(d); }
+        return Err(e);
+    }
+    Ok(out)
 }
 #[tauri::command(async)]
 pub fn redux_target(s: State<App>, id: String, target: String) -> Res<()> {
@@ -364,8 +495,9 @@ pub fn redux_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
     })())
 }
 
+fn folder(p: &str) -> &str { p.rsplit_once('/').map_or("", |x| x.0) }
 #[derive(Serialize)]
-pub struct Gun { name: String, archive: usize, files: Vec<String> }
+pub struct Gun { name: String, archive: usize, /** Папка всередині архіву: у паках так розділяють варіанти. */ dir: String, files: Vec<String>, model: bool }
 #[derive(Serialize)]
 pub struct Index { archives: Vec<String>, /** архів, шлях, розмір */ files: Vec<(usize, String, u64)>, weapons: Vec<Gun>, locked: usize }
 fn place(app: &AppHandle, s: &App, id: &str) -> Result<PathBuf> { let c = s.config.lock().unwrap().clone(); here(app, &c, &get(&c, id)?) }
@@ -381,15 +513,18 @@ pub fn redux_index(app: AppHandle, s: State<App>, id: String) -> Res<Index> {
         let mut x = Index { archives: vec![], files: vec![], weapons: vec![], locked: 0 };
         let add = |x: &mut Index, name: String, r: &Rpf| {
             let n = x.archives.len();
-            let mut guns: BTreeSet<String> = BTreeSet::new();
+            let mut guns: BTreeSet<(String, String)> = BTreeSet::new();
             for e in r.entries().iter().filter(|e| !matches!(e.kind, Kind::Dir { .. })) {
                 let l = e.path.to_lowercase();
                 if l.ends_with(".rpf") { continue }
-                if l.ends_with(".ytd") { let b = scan::base(&e.path); if b.starts_with("w_") && !b.contains("_mag") { guns.insert(b); } }
+                if l.ends_with(".ytd") { let b = scan::base(&e.path); if b.starts_with("w_") && !b.contains("_mag") { guns.insert((b, folder(&e.path).into())); } }
                 let size = if let Kind::Bin { plain, .. } = e.kind { plain as u64 } else { e.size };
                 x.files.push((n, e.path.clone(), size));
             }
-            for g in guns { x.weapons.push(Gun { archive: n, files: r.entries().iter().filter(|e| scan::belongs(&e.path, &g)).map(|e| e.path.clone()).collect(), name: g }) }
+            for (g, d) in guns {
+                let files: Vec<String> = r.entries().iter().filter(|e| folder(&e.path) == d && scan::part(&e.path, &g)).map(|e| e.path.clone()).collect();
+                x.weapons.push(Gun { archive: n, model: files.iter().any(|f| f.to_lowercase().ends_with(".ydr")), files, name: g, dir: d })
+            }
             x.archives.push(name);
         };
         add(&mut x, String::new(), &top);
@@ -475,7 +610,7 @@ pub fn redux_replace(app: AppHandle, s: State<App>, id: String, archive: String,
         };
         let label = format!("{}{}", leaf(&entry), texture.as_ref().map(|t| format!(": {t}")).unwrap_or_default());
         let base = layers::Bases::new(&r, &path);
-        if ext(Path::new(&entry)) == "ytd" && base.tracked(&entry) {
+        if base.tracked(&entry) {
             // Правка лягає під увімкнені моди та проєкти, щоб їх і далі можна було вимикати.
             let old = base.get(&r, &entry)?;
             let new = make(&old)?;
@@ -511,22 +646,49 @@ pub fn redux_undo(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<u
         crate::undo(&s, &here(&app, &c, &r)?, all)
     })())
 }
-/// Зброя редуксу в 3D. Якщо моделі в ньому немає, беремо її з гри.
+/// Дістає файли скіна в порожню папку.
+fn skin(app: &AppHandle, r: &Rpf, dir: &str, weapon: &str) -> Result<Vec<PathBuf>> {
+    let tmp = app.path().app_cache_dir()?.join("redux-skin");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let mut v = vec![];
+    for e in r.entries().iter().filter(|e| folder(&e.path) == dir && scan::part(&e.path, weapon)) { let f = tmp.join(e.name()); fs::write(&f, r.read(e)?)?; v.push(f) }
+    ensure!(!v.is_empty(), "не знайдено файлів цієї зброї");
+    Ok(v)
+}
+/// Скін у 3D. Чого немає в паку (моделі, магазина, окремих текстур), те беремо з гри.
 #[tauri::command(async)]
-pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, weapon: String) -> Res<Scene> {
+pub fn redux_scene(app: AppHandle, s: State<App>, id: String, archive: String, dir: String, weapon: String) -> Res<Scene> {
     say((|| {
         let _g = s.op.lock().unwrap();
         let r = open(&inner(&place(&app, &s, &id)?, &archive))?;
-        let has = |r: &Rpf| r.entries().iter().any(|e| { let n = e.path.rsplit('/').next().unwrap().to_lowercase(); n == format!("{weapon}.ydr") || n == format!("{weapon}_hi.ydr") });
-        if has(&r) { return scene_of(&r, &weapon, &[]) }
-        let game = s.config.lock().unwrap().game.clone().context("у редуксі немає моделі цієї зброї, а папку гри не вказано")?;
-        let from = scan::run(&game)?.weapons.into_iter().filter(|w| w.name == weapon).find_map(|w| open(&w.archive).ok().filter(|r| has(r))).context("не знайшли моделі цієї зброї ні в редуксі, ні в грі")?;
-        let tmp = app.path().app_cache_dir()?.join("redux-view");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp)?;
-        let mut own = vec![];
-        for e in r.entries().iter().filter(|e| scan::belongs(&e.path, &weapon)) { let f = tmp.join(e.path.rsplit('/').next().unwrap()); fs::write(&f, r.read(e)?)?; own.push(f) }
-        scene_of(&from, &weapon, &own)
+        let own = skin(&app, &r, &dir, &weapon)?;
+        let models = |r: &Rpf| { let has = |x: &str| r.entries().iter().any(|e| e.name().eq_ignore_ascii_case(&format!("{weapon}{x}.ydr"))); ((has("") || has("_hi")), has("_mag1")) };
+        if models(&r) == (true, true) { return scene_of(&[(&r, &dir)], &weapon, &own) }
+        let mut guns = s.guns.lock().unwrap();
+        if guns.is_none() { *guns = s.config.lock().unwrap().game.clone().and_then(|g| Some(scan::run(&g).ok()?.weapons)); }
+        let from = guns.iter().flatten().filter(|w| w.name == weapon).find_map(|w| open(&w.archive).ok().filter(|r| models(r).0));
+        match &from {
+            Some(g) => scene_of(&[(&r, &dir), (g, "")], &weapon, &own),
+            None => { ensure!(models(&r).0, "моделі цієї зброї немає ні в паку, ні в грі. Текстури нижче можна переглянути й так"); scene_of(&[(&r, &dir)], &weapon, &own) }
+        }
+    })())
+}
+/// Збирає зі скіна звичайний мод, який далі встановлюється так само, як із каталогу.
+#[tauri::command(async)]
+pub fn redux_mod(app: AppHandle, s: State<App>, id: String, archive: String, dir: String, weapon: String, title: String, cover: Option<String>) -> Res<PathBuf> {
+    say((|| {
+        let _g = s.op.lock().unwrap();
+        let c = s.config.lock().unwrap().clone();
+        let d = get(&c, &id)?;
+        let r = open(&inner(&here(&app, &c, &d)?, &archive))?;
+        let files = skin(&app, &r, &dir, &weapon)?;
+        let key: String = Sha256::digest(format!("{id}|{archive}|{dir}|{weapon}")).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let m = crate::pack::Manifest { id: format!("skin-{key}"), name: title.chars().take(80).collect(), author: short(&d.name), version: "1.0.0".into(), category: "gunpack".into(), description: format!("Скін із «{}»{}.", d.name, if dir.is_empty() { String::new() } else { format!(", папка {dir}") }), weapon, ..Default::default() };
+        let cover = cover.as_deref().and_then(|c| c.strip_prefix("data:image/jpeg;base64,")).map(|c| base64::engine::general_purpose::STANDARD.decode(c)).transpose()?;
+        let to = app.path().app_cache_dir()?.join(format!("skin-{key}.hudmod"));
+        crate::pack::write(m, &files, cover, &to)?;
+        Ok(to)
     })())
 }
 /// Звичайний проєкт для зброї всередині редуксу.

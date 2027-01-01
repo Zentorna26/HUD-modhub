@@ -30,7 +30,7 @@ fn allowed(n: &str) -> bool {
     let Some((dir, f)) = n.split_once('/') else { return n == "cover.jpg" };
     let ok = !f.is_empty() && !f.starts_with('.') && f.chars().all(|c| c.is_ascii_alphanumeric() || "_-+.".contains(c));
     let f = f.to_lowercase();
-    ok && (dir == "textures" && f.ends_with(".png") || dir == "files" && f.ends_with(".ytd"))
+    ok && (dir == "textures" && f.ends_with(".png") || dir == "files" && (f.ends_with(".ytd") || f.ends_with(".ydr")))
 }
 fn clean(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(|c| c.is_control() && c != '\n')
@@ -84,6 +84,8 @@ pub fn unpack(file: &Path, dir: &Path) -> Result<Manifest> {
                     let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(&b), image::ImageFormat::Png).into_dimensions().with_context(|| format!("{n}: це не PNG"))?;
                     ensure!(w <= 8192 && h <= 8192, "{n}: завелика текстура");
                 }
+                // Модель не розбираємо: досить, що це ресурс .ydr для Legacy.
+                Some(x) if x.eq_ignore_ascii_case("ydr") => ensure!(b.len() > 16 && &b[..4] == b"RSC7" && b[4..8] == 165u32.to_le_bytes(), "{n}: це не модель GTA V Legacy"),
                 _ => { hudplus::ytd::Ytd::parse(&b).with_context(|| n.clone())?; }
             }
             fs::write(dir.join(n.rsplit('/').next().unwrap()), b)?;
@@ -116,9 +118,10 @@ pub fn write(mut m: Manifest, files: &[PathBuf], cover: Option<Vec<u8>>, to: &Pa
     fs::rename(tmp, to)?;
     Ok(m)
 }
-/// Файли мода на диску: текстури та .ytd.
+/// Файли мода на диску: текстури, .ytd та .ydr.
 pub fn contents(dir: &Path) -> Result<Vec<PathBuf>> {
-    let v = hudplus::project::files(dir)?;
+    let mut v: Vec<PathBuf> = fs::read_dir(dir).context("файли мода зникли з диска. Встановіть його знову")?.filter_map(|e| Some(e.ok()?.path())).filter(|p| ["png", "ytd", "ydr"].contains(&crate::ext(p).as_str())).collect();
+    v.sort();
     if v.is_empty() { bail!("файли мода зникли з диска. Встановіть його знову") }
     Ok(v)
 }
@@ -128,7 +131,7 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        for ok in ["cover.jpg", "textures/w_ar_x_tint.png", "files/w_ar_x+hi.ytd"] { assert!(allowed(ok), "{ok}") }
+        for ok in ["cover.jpg", "textures/w_ar_x_tint.png", "files/w_ar_x+hi.ytd", "files/w_ar_x_hi.ydr"] { assert!(allowed(ok), "{ok}") }
         for bad in ["a.png", "textures/../x.png", "textures/a/b.png", "files/x.exe", "files/x.dll", "scripts/x.ytd", "/x.png", "textures/C:x.png", "textures/.png", "files\\x.ytd", "textures/x.png.exe"] { assert!(!allowed(bad), "{bad}") }
     }
     #[test]

@@ -18,7 +18,7 @@ export function useInstall(say: Say, changed: () => void) {
     setClash(null); setPct(0); setBusy(src.id ?? src.path ?? '');
     try {
       const r = await api.install(src, order);
-      if (r.conflicts.length) setClash({ src, name: r.name, with: r.conflicts }); else { say(`${r.name}: встановлено, оригінал збережено`); changed(); }
+      if (r.conflicts.length) setClash({ src, name: r.name, with: r.conflicts }); else { say(`${r.name}: встановлено, оригінал збережено${r.missing.length ? `. Без файлів, яких немає в грі: ${r.missing.join(', ')}` : ''}`); changed(); }
     } catch (e) { say(String(e), true); }
     setBusy(null);
   }, [say, changed]);
@@ -30,10 +30,11 @@ export function useInstall(say: Say, changed: () => void) {
     </Modal>
   );
   const quick = async (id: string, go: () => Promise<string>) => { setPct(0); setBusy(id); try { say(await go()); changed(); } catch (e) { say(String(e), true); } setBusy(null); };
-  const add = (m: Mod) => quick(m.id, async () => `${await api.addMod(m.id)}: додано в «Мої моди»`);
+  const add = (m: Mod) => quick(m.id, async () => `${await api.addMod({ id: m.id })}: додано в «Мої моди»`);
   const enable = (m: Mod) => quick(m.id, async () => { await api.toggleMod(m.id, true); return `${m.name}: увімкнено, оригінал збережено`; });
+  const addFile = (path: string) => quick(path, async () => `${await api.addMod({ path })}: додано в «Мої моди»`);
   const pick = async () => { const f = await open({ filters: [{ name: 'Мод HUD+', extensions: ['hudmod'] }] }); if (f) await run({ path: f }); };
-  return { busy, pct, run, add, enable, pick, dialog };
+  return { busy, pct, run, add, addFile, enable, pick, dialog };
 }
 type Inst = ReturnType<typeof useInstall>;
 

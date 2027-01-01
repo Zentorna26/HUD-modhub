@@ -93,11 +93,13 @@ pub fn forget(file: &Path) {
     let _ = fs::remove_dir_all(Journal::new(file).dir().join("base"));
 }
 
-/// Які текстури змінює набір файлів: .ytd в архіві → назви текстур.
+/// Що змінює набір файлів: .ytd або .ydr в архіві → назви текстур (для моделі один запис «модель»).
 pub fn targets(r: &Rpf, paths: &[PathBuf]) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let pngs: Vec<String> = paths.iter().filter(|p| is(p, "png")).map(|p| stem(p)).collect();
     let ytds: Vec<String> = paths.iter().filter(|p| is(p, "ytd")).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+    let models: Vec<String> = paths.iter().filter(|p| is(p, "ydr")).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
     let mut out = BTreeMap::new();
+    for e in r.entries().iter().filter(|e| matches!(e.kind, Kind::Res { .. }) && models.contains(&leaf(&e.path))) { out.insert(e.path.clone(), BTreeSet::from(["модель".to_string()])); }
     for e in r.entries().iter().filter(|e| matches!(e.kind, Kind::Res { .. }) && e.path.to_lowercase().ends_with(".ytd")) {
         let l = leaf(&e.path);
         let base = l.trim_end_matches(".ytd").trim_end_matches("+hi").trim_end_matches(|c: char| c.is_ascii_digit());
@@ -117,11 +119,15 @@ pub fn compose(r: &Rpf, b: &Bases, entries: &BTreeSet<String>, layers: &[Vec<Pat
         let mut x = b.get(r, entry)?;
         let mut set: HashMap<String, &PathBuf> = HashMap::new();
         for l in layers {
-            if let Some(p) = l.iter().find(|p| is(p, "ytd") && p.file_name().unwrap().to_string_lossy().to_lowercase() == leaf(entry)) {
+            if let Some(p) = l.iter().find(|p| (is(p, "ytd") || is(p, "ydr")) && p.file_name().unwrap().to_string_lossy().to_lowercase() == leaf(entry)) {
                 x = fs::read(p)?;
                 set.clear();
             }
             set.extend(l.iter().filter(|p| is(p, "png")).map(|p| (stem(p), p)));
+        }
+        if !entry.to_lowercase().ends_with(".ytd") {
+            if r.read(r.find(entry)?)? != x { out.push((entry.clone(), x)) }
+            continue;
         }
         let mut y = Ytd::parse(&x).with_context(|| entry.clone())?;
         let names: Vec<String> = y.textures.iter().map(|t| t.name.clone()).collect();

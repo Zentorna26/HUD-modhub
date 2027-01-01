@@ -43,7 +43,7 @@ function App() {
   // Відкат у проєкті міг вимкнути моди.
   useEffect(() => { if (page === 'mods') api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh);
-  const red = useReduxes(say, page, () => { reload(); refresh(); });
+  const red = useReduxes(say, page, setPage, (f) => void inst.run({ path: f }), () => { reload(); refresh(); });
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
@@ -87,7 +87,7 @@ function App() {
         {page === 'catalog' ? <Catalog items={items} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} retry={refresh} />
           : page === 'mods' ? <MyMods mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
-          : curRed ? <ReduxScreen key={curRed.id} r={curRed} red={red} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
+          : curRed ? <ReduxScreen key={curRed.id} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
           : mod ? <ModPage key={mod.id} m={mod} inst={inst} running={running} say={say} changed={refresh} />
           : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
@@ -97,6 +97,7 @@ function App() {
       {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
       {inst.dialog}
       {red.dialog}
+      {red.hover && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть файл</p><p className="text-on-surface-variant">Редукс або ган-пак (.rpf, .zip) чи мод (.hudmod)</p></div>}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>

@@ -31,6 +31,13 @@ pub fn belongs(entry: &str, weapon: &str) -> bool {
     entry.to_lowercase().ends_with(".ytd") && base(entry).strip_prefix(weapon).is_some_and(|r| r.is_empty() || r.strip_prefix("_mag").is_some_and(|d| d.chars().all(|c| c.is_ascii_digit())))
 }
 
+/// Файли зброї, які можна поставити в гру: текстури та моделі корпусу й магазинів.
+pub fn part(entry: &str, weapon: &str) -> bool {
+    let l = entry.rsplit('/').next().unwrap_or(entry).to_lowercase();
+    let Some(s) = l.strip_suffix(".ydr") else { return belongs(entry, weapon) };
+    s.strip_prefix(weapon).map(|r| r.trim_end_matches("_hi")).is_some_and(|r| r.is_empty() || r.strip_prefix("_mag").is_some_and(|d| d.chars().all(|c| c.is_ascii_digit())))
+}
+
 fn weapons(r: &Rpf, archive: &Path, out: &mut Vec<Weapon>) {
     let mut names: Vec<_> = r.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".ytd")).map(|e| base(&e.path)).filter(|b| b.starts_with("w_") && !b.contains("_mag")).collect();
     names.sort();

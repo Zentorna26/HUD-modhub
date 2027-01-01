@@ -141,7 +141,7 @@ pub fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], l
 }
 
 #[derive(Serialize)]
-pub struct Outcome { name: String, conflicts: Vec<String> }
+pub struct Outcome { name: String, conflicts: Vec<String>, /** Файли мода, яких немає в архіві гри. */ missing: Vec<String> }
 /// `order`: None — спитати при конфлікті, "top" — новий мод поверх, "bottom" — під наявними.
 #[tauri::command(async)]
 pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Option<PathBuf>, order: Option<String>) -> Res<Outcome> {
@@ -159,7 +159,7 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
         let touches = |x: &Installed| -> bool { pack::contents(&dir.join(&x.manifest.id)).and_then(|f| layers::targets(&r, &f)).is_ok_and(|t| t.iter().any(|(e, n)| mine.get(e).is_some_and(|k| !k.is_disjoint(n)))) };
         let rivals: Vec<usize> = cfg.mods.iter().enumerate().filter(|(_, x)| x.enabled && x.manifest.id != m.id && x.archive == archive && touches(x)).map(|(i, _)| i).collect();
         if order.is_none() && !rivals.is_empty() {
-            return Ok(Outcome { name: m.name, conflicts: rivals.iter().map(|i| cfg.mods[*i].manifest.name.clone()).collect() });
+            return Ok(Outcome { name: m.name, conflicts: rivals.iter().map(|i| cfg.mods[*i].manifest.name.clone()).collect(), missing: vec![] });
         }
         // Попередня версія цього мода: її файли теж треба перерахувати.
         let home = dir.join(&m.id);
@@ -191,7 +191,8 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
         }
         let _ = fs::remove_dir_all(&backup);
         let _ = fs::remove_dir_all(&staged);
-        done.map(|_| Outcome { name: m.name, conflicts: vec![] })
+        let missing = touched.iter().map(|f| f.to_string_lossy().into_owned()).filter(|f| !f.ends_with(".png") && !mine.keys().any(|e| e.rsplit('/').next().unwrap().eq_ignore_ascii_case(f))).collect();
+        done.map(|_| Outcome { name: m.name, conflicts: vec![], missing })
     })())
 }
 
@@ -252,7 +253,9 @@ pub fn mod_scene(app: AppHandle, s: State<App>, id: String) -> Res<Scene> {
         let c = s.config.lock().unwrap().clone();
         let (m, dir) = match c.mods.iter().find(|m| m.manifest.id == id) { Some(m) => (m.manifest.clone(), root(&app)?.join(&id)), None => stage(&app, Some(&id), None)? };
         let files = pack::contents(&dir)?;
-        scene_of(&open(&locate(&c, &m, &files)?)?, &m.weapon, &files)
+        // Мод може мати власну модель.
+        let r = open(&locate(&c, &m, &files)?)?;
+        scene_of(&[(&r, "")], &m.weapon, &files)
     })())
 }
 
