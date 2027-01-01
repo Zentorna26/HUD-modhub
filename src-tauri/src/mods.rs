@@ -31,7 +31,7 @@ pub struct Item {
 #[derive(Serialize)]
 pub struct Card { #[serde(flatten)] manifest: Manifest, size: u64, cover: Option<String>, installed: Option<String>, enabled: bool }
 
-fn root(app: &AppHandle) -> Result<PathBuf> { Ok(app.path().app_local_data_dir()?.join("mods")) }
+pub fn root(app: &AppHandle) -> Result<PathBuf> { Ok(app.path().app_local_data_dir()?.join("mods")) }
 fn cache(app: &AppHandle) -> Result<PathBuf> { let d = app.path().app_cache_dir()?.join("catalog"); fs::create_dir_all(&d)?; Ok(d) }
 fn jpg(b: &[u8]) -> Option<String> { b.starts_with(&[0xFF, 0xD8, 0xFF]).then(|| format!("data:image/jpeg;base64,{}", STANDARD.encode(b))) }
 fn safe(f: &str) -> bool { !f.is_empty() && !f.starts_with('.') && f.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) }
@@ -95,6 +95,14 @@ fn stage(app: &AppHandle, id: Option<&str>, path: Option<&Path>) -> Result<(Mani
 
 fn locate(c: &Config, m: &Manifest, files: &[PathBuf]) -> Result<PathBuf> {
     let game = c.game.as_ref().context("спершу вкажіть папку гри в налаштуваннях")?;
+    // Редукс може мати власну версію цієї зброї, і вона перекриває ту, що в доповненнях.
+    for r in c.reduxes.iter().filter(|r| r.place != crate::redux::Place::Library && !r.target.is_empty()) {
+        let mut f = game.clone();
+        f.extend(r.target.split('/'));
+        for w in scan::run(&f).map(|s| s.weapons).unwrap_or_default().into_iter().filter(|w| w.name == m.weapon) {
+            if !layers::targets(&open(&w.archive)?, files)?.is_empty() { return Ok(w.archive) }
+        }
+    }
     if !m.archive.is_empty() {
         let mut p = game.clone();
         p.extend(m.archive.split('/'));
@@ -111,15 +119,19 @@ fn locate(c: &Config, m: &Manifest, files: &[PathBuf]) -> Result<PathBuf> {
     bail!("не знайшли в грі зброю з цього мода")
 }
 
-/// Перераховує архів після зміни списку модів. `extra`: файли мода, який щойно вимкнули або прибрали.
-fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], label: &str) -> Result<()> {
-    let r = open(archive)?;
-    let base = layers::Bases::new(&r, archive);
+/// Шари архіву: увімкнені моди по порядку, а поверх них власні проєкти користувача.
+pub fn stack(app: &AppHandle, c: &Config, archive: &Path) -> Result<Vec<Vec<PathBuf>>> {
     let dir = root(app)?;
     let mut all = vec![];
     for m in c.mods.iter().filter(|m| m.enabled && m.archive == archive) { all.push(pack::contents(&dir.join(&m.manifest.id))?) }
-    // Власні проєкти користувача лежать поверх модів.
     for p in c.projects.iter().filter(|p| p.auto && p.archive == archive) { all.push(hudplus::project::files(&p.dir).unwrap_or_default()) }
+    Ok(all)
+}
+/// Перераховує архів після зміни списку модів. `extra`: файли мода, який щойно вимкнули або прибрали.
+pub fn rebuild(app: &AppHandle, c: &Config, archive: &Path, extra: &[PathBuf], label: &str) -> Result<()> {
+    let r = open(archive)?;
+    let base = layers::Bases::new(&r, archive);
+    let all = stack(app, c, archive)?;
     let entries: BTreeSet<String> = layers::targets(&r, extra)?.into_keys().collect();
     let items = layers::compose(&r, &base, &entries, &all)?;
     if items.is_empty() { return Ok(()) }
@@ -169,7 +181,7 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
             let at = if order.as_deref() == Some("bottom") { next.mods.iter().position(|x| rivals.iter().any(|r| cfg.mods[*r].manifest.id == x.manifest.id)).unwrap_or(next.mods.len()) } else if order.is_none() { prev.unwrap_or(next.mods.len()).min(next.mods.len()) } else { next.mods.len() };
             next.mods.insert(at, new);
             let names: Vec<PathBuf> = touched.iter().map(PathBuf::from).collect();
-            if let Some(o) = old.filter(|o| o.enabled && o.archive != archive) { rebuild(&app, &next, &o.archive, &names, &m.name)? }
+            if let Some(o) = old.filter(|o| o.enabled && o.archive != archive && !o.archive.as_os_str().is_empty()) { rebuild(&app, &next, &o.archive, &names, &m.name)? }
             rebuild(&app, &next, &archive, &names, &m.name)?;
             s.edit(|c| { c.mods = next.mods; Ok(()) })
         })();
@@ -183,15 +195,43 @@ pub fn mod_install(app: AppHandle, s: State<App>, id: Option<String>, path: Opti
     })())
 }
 
+/// Додає мод у «Мої моди» вимкненим. Гру не чіпає, тому працює й під час гри.
+#[tauri::command(async)]
+pub fn mod_add(app: AppHandle, s: State<App>, id: Option<String>, path: Option<PathBuf>) -> Res<String> {
+    say((|| {
+        let _g = s.op.lock().unwrap();
+        let (m, staged) = stage(&app, id.as_deref(), path.as_deref())?;
+        ensure!(!s.config.lock().unwrap().mods.iter().any(|x| x.manifest.id == m.id), "цей мод уже є у «Моїх модах»");
+        let home = root(&app)?.join(&m.id);
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home)?;
+        for f in fs::read_dir(&staged)? { let f = f?.path(); fs::copy(&f, home.join(f.file_name().unwrap()))?; }
+        let _ = fs::remove_dir_all(&staged);
+        let name = m.name.clone();
+        // Архів шукаємо, коли мод увімкнуть: до того гра може змінитися.
+        s.edit(|c| { c.mods.push(Installed { manifest: m, enabled: false, archive: PathBuf::new() }); Ok(()) })?;
+        Ok(name)
+    })())
+}
+
 fn change(app: &AppHandle, s: &App, id: &str, f: impl FnOnce(&mut Vec<Installed>, usize)) -> Result<()> {
-    ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
     let _g = s.op.lock().unwrap();
     let mut c = s.config.lock().unwrap().clone();
     let i = c.mods.iter().position(|m| m.manifest.id == id).context("мод не знайдено")?;
     let m = c.mods[i].clone();
     let files: Vec<PathBuf> = m.manifest.files.keys().filter(|f| f.contains('/')).map(|f| PathBuf::from(f.rsplit('/').next().unwrap())).collect();
     f(&mut c.mods, i);
-    rebuild(app, &c, &m.archive, &files, &m.manifest.name)?;
+    let on = c.mods.get(i).is_some_and(|x| x.manifest.id == id && x.enabled);
+    if on || m.enabled {
+        ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
+        crate::load_keys(app);
+        let mut at = m.archive.clone();
+        if on && !m.enabled {
+            at = locate(&c, &m.manifest, &pack::contents(&root(app)?.join(id))?)?;
+            c.mods[i].archive = at.clone();
+        }
+        rebuild(app, &c, &at, &files, &m.manifest.name)?;
+    }
     s.edit(|x| { x.mods = c.mods; Ok(()) })
 }
 #[tauri::command(async)]
@@ -218,13 +258,19 @@ pub fn mod_scene(app: AppHandle, s: State<App>, id: String) -> Res<Scene> {
 
 /// Повертає всі архіви, яких торкався HUD+, до першої зміни.
 #[tauri::command(async)]
-pub fn restore_game(s: State<App>) -> Res<usize> {
+pub fn restore_game(app: AppHandle, s: State<App>) -> Res<usize> {
     say((|| {
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
+        crate::load_keys(&app);
         let _g = s.op.lock().unwrap();
+        // Спершу повертаємо файли, які заступили редукси, а тоді скасовуємо зміни в них.
+        crate::redux::out_all(&app, &s)?;
         let c = s.config.lock().unwrap().clone();
-        let files: BTreeSet<PathBuf> = c.mods.iter().map(|m| &m.archive).chain(c.projects.iter().map(|p| &p.archive)).filter_map(|a| Some(Rpf::open(a).ok()?.file)).collect();
-        s.edit(|c| { c.mods.iter_mut().for_each(|m| m.enabled = false); c.projects.iter_mut().for_each(|p| p.auto = false); Ok(()) })?;
+        let live: Vec<PathBuf> = c.reduxes.iter().filter(|r| r.place == crate::redux::Place::Live).filter_map(|r| crate::redux::here(&app, &c, r).ok()).collect();
+        let files: BTreeSet<PathBuf> = c.mods.iter().map(|m| &m.archive).chain(c.projects.iter().filter(|p| p.redux.is_none()).map(|p| &p.archive)).chain(&live).filter_map(|a| Some(Rpf::open(a).ok()?.file))
+            // Архіви видалених модів і проєктів: їх уже немає в списках, але бекап поруч лишився.
+            .chain(c.game.iter().flat_map(|g| scan::files(g)).filter(|f| Journal::new(f).dir().is_dir())).collect();
+        s.edit(|c| { c.mods.iter_mut().for_each(|m| m.enabled = false); c.projects.iter_mut().filter(|p| p.redux.is_none()).for_each(|p| p.auto = false); Ok(()) })?;
         let mut n = 0;
         for f in files {
             open(&f)?;

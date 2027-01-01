@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { api, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod } from './api';
 import { Catalog, ModPage, MyMods, useInstall } from './Mods';
 import { ProjectScreen } from './Project';
+import { ReduxList, ReduxScreen, useReduxes } from './Redux';
 import './style.css';
 import { Head, Icon, Logo, Modal, Ticks, useMaximized, WindowButtons } from './ui';
 import { version } from '../../src-tauri/tauri.conf.json';
@@ -42,6 +43,8 @@ function App() {
   // Відкат у проєкті міг вимкнути моди.
   useEffect(() => { if (page === 'mods') api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh);
+  const red = useReduxes(say, page, () => { reload(); refresh(); });
+  const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
     const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
@@ -65,13 +68,14 @@ function App() {
       <div ref={scroller} className="grid-bg h-full overflow-y-auto">
       <div data-tauri-drag-region className="relative min-h-full max-w-[1360px] mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
         <header data-tauri-drag-region className="sticky top-4 z-40 flex justify-center">
-          <nav data-tauri-drag-region aria-label="Головна навігація" className="w-full max-w-5xl flex items-center justify-between gap-gutter-sm pl-gutter-lg pr-gutter-md py-gutter-sm rounded-full bg-surface-container/95 border border-outline-variant/70 glow">
+          <nav data-tauri-drag-region aria-label="Головна навігація" className="w-full max-w-6xl flex items-center justify-between gap-gutter-sm pl-gutter-lg pr-gutter-md py-gutter-sm rounded-full bg-surface-container/95 border border-outline-variant/70 glow">
             <div className="flex items-center gap-gutter-sm shrink-0 pointer-events-none"><Logo /><span className="font-headline text-title-md whitespace-nowrap">HUD+ ModHub</span><span className="font-mono text-mono-sm text-primary bg-primary-container/60 px-gutter-sm py-gutter-xs rounded-full">v{version}</span></div>
             <div data-tauri-drag-region className="flex items-center gap-gutter-xs min-w-0">
               {tab('catalog', 'Каталог', page === 'catalog')}
               {tab('mods', 'Мої моди', page === 'mods')}
+              {tab('reduxes', 'Редукси', page === 'reduxes')}
               {tab('projects', 'Проєкти', page === 'projects')}
-              {(cur || mod) && tab(page, ((n) => (n.length > 20 ? n.slice(0, 19) + '…' : n))((cur ?? mod)!.name), true)}
+              {(cur || mod || curRed) && tab(page, ((n) => (n.length > 16 ? n.slice(0, 15) + '…' : n))((cur ?? mod ?? curRed)!.name), true)}
             </div>
             <div className="flex items-center gap-gutter-sm shrink-0">
               <span className="flex items-center gap-gutter-xs whitespace-nowrap px-gutter-md py-gutter-xs rounded-full bg-surface-container-low border border-outline-variant/60 mono"><span className={`w-2 h-2 rounded-full ${running ? 'bg-warning' : 'bg-success'}`} />{running ? 'Гра запущена' : 'Гра закрита'}</span>
@@ -82,6 +86,8 @@ function App() {
         </header>
         {page === 'catalog' ? <Catalog items={items} error={cat.error} loading={catBusy} inst={inst} running={running} open={openMod} retry={refresh} />
           : page === 'mods' ? <MyMods mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
+          : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
+          : curRed ? <ReduxScreen key={curRed.id} r={curRed} red={red} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
           : mod ? <ModPage key={mod.id} m={mod} inst={inst} running={running} say={say} changed={refresh} />
           : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Автовставку призупинено', lines: [] })} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} />}
@@ -90,6 +96,7 @@ function App() {
       </div>
       {(update.phase === 'download' || update.phase === 'install') && <Updating u={update} />}
       {inst.dialog}
+      {red.dialog}
       {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
       {toast && <div role="status" className={`fixed bottom-6 right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>

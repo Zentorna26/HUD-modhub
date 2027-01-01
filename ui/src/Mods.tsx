@@ -29,8 +29,11 @@ export function useInstall(say: Say, changed: () => void) {
       <div className="flex flex-wrap justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setClash(null)}>Скасувати</button><button className="btn-2" onClick={() => void run(clash.src, 'bottom')}>Залишити наявну</button><button className="btn-1" onClick={() => void run(clash.src, 'top')}>Показувати новий мод</button></div>
     </Modal>
   );
+  const quick = async (id: string, go: () => Promise<string>) => { setPct(0); setBusy(id); try { say(await go()); changed(); } catch (e) { say(String(e), true); } setBusy(null); };
+  const add = (m: Mod) => quick(m.id, async () => `${await api.addMod(m.id)}: додано в «Мої моди»`);
+  const enable = (m: Mod) => quick(m.id, async () => { await api.toggleMod(m.id, true); return `${m.name}: увімкнено, оригінал збережено`; });
   const pick = async () => { const f = await open({ filters: [{ name: 'Мод HUD+', extensions: ['hudmod'] }] }); if (f) await run({ path: f }); };
-  return { busy, pct, run, pick, dialog };
+  return { busy, pct, run, add, enable, pick, dialog };
 }
 type Inst = ReturnType<typeof useInstall>;
 
@@ -39,9 +42,10 @@ const state = (m: Mod) => (!m.installed ? 'new' : newer(m.version, m.installed) 
 
 function InstallButton({ m, inst, running }: { m: Mod; inst: Inst; running: boolean }) {
   const s = state(m);
-  if (inst.busy === m.id) return <button className="btn-1 !text-label-sm !px-gutter-md" disabled>{inst.pct && inst.pct < 100 ? `${inst.pct}%` : 'Встановлюємо…'}</button>;
-  if (s === 'on' || s === 'off') return <span className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-md bg-primary-container border border-primary/50 text-on-primary-container font-label text-label-sm"><Icon n="check" className="text-primary" />{s === 'on' ? 'Встановлено' : 'Вимкнено'}</span>;
-  return <button className="btn-1 !text-label-sm !px-gutter-md" disabled={running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void inst.run({ id: m.id })}><Icon n="download" />{s === 'update' ? 'Оновити' : 'Встановити'}</button>;
+  if (inst.busy === m.id) return <button className="btn-1 !text-label-sm !px-gutter-md" disabled>{inst.pct && inst.pct < 100 ? `${inst.pct}%` : 'Зачекайте…'}</button>;
+  if (s === 'off') return <button className="btn-1 !text-label-sm !px-gutter-md" disabled={running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void inst.enable(m)}><Icon n="check" />Увімкнути</button>;
+  if (s === 'on') return <span className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-md bg-primary-container border border-primary/50 text-on-primary-container font-label text-label-sm"><Icon n="check" className="text-primary" />Встановлено</span>;
+  return <span className="inline-flex gap-gutter-xs">{s === 'new' && <button className="btn-2 !px-gutter-sm" disabled={!!inst.busy} aria-label={`Додати ${m.name} в «Мої моди»`} title="Додати в «Мої моди» без встановлення" onClick={() => void inst.add(m)}><Icon n="library" />Додати</button>}<button className="btn-1 !text-label-sm !px-gutter-md" disabled={running || !!inst.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => void inst.run({ id: m.id })}><Icon n="download" />{s === 'update' ? 'Оновити' : 'Встановити'}</button></span>;
 }
 
 export function Catalog({ items, error, loading, inst, running, open: go, retry }: { items: Mod[]; error: string | null; loading: boolean; inst: Inst; running: boolean; open: (id: string) => void; retry: () => void }) {
@@ -84,8 +88,8 @@ export function ModPage({ m, inst, running, say, changed }: { m: Mod; inst: Inst
         <div className="lg:col-span-4 flex flex-col gap-gutter-lg">
           <article className="card relative flex flex-col gap-gutter-md p-gutter-lg !border-primary/50 glow"><Ticks />
             <h2 className="font-headline text-headline-md">{state(m) === 'new' ? 'Встановити в один клік' : state(m) === 'update' ? `Є версія ${m.version}` : 'Мод у вашій бібліотеці'}</h2>
-            <p className="text-on-surface-variant">{running ? 'Щоб змінювати моди, закрийте гру та OpenIV.' : 'Повернути оригінальні файли можна будь-коли.'}</p>
-            <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && <button className="btn-2" disabled={running || !!inst.busy} onClick={() => api.toggleMod(m.id, !m.enabled).then(changed).catch((e) => say(String(e), true))}>{m.enabled ? 'Вимкнути' : 'Увімкнути'}</button>}</div>
+            <p className="text-on-surface-variant">{running ? 'Щоб змінювати моди, закрийте гру та OpenIV.' : state(m) === 'new' ? '«Додати» лише збереже мод у «Моїх модах». Увімкнути його можна пізніше.' : 'Повернути оригінальні файли можна будь-коли.'}</p>
+            <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && m.enabled && <button className="btn-2" disabled={running || !!inst.busy} onClick={() => api.toggleMod(m.id, false).then(changed).catch((e) => say(String(e), true))}>Вимкнути</button>}</div>
           </article>
           <article className="card flex flex-col gap-gutter-md p-gutter-lg"><h2 className="font-headline text-headline-md">Про мод</h2>{m.description && <p className="whitespace-pre-line break-words">{m.description}</p>}
             <dl className="grid grid-cols-[92px_minmax(0,1fr)] gap-y-gutter-sm"><dt className="text-outline">Версія</dt><dd>{m.version}</dd><dt className="text-outline">Зброя</dt><dd>{weaponName(m.weapon)}</dd><dt className="text-outline">Гра</dt><dd>GTA V Legacy</dd><dt className="text-outline">Файли</dt><dd className="font-mono text-mono-sm break-all pt-1">{tex.map((t) => <span key={t} className="block">{t}</span>)}</dd><dt className="text-outline">Правила</dt><dd className="text-warning">Кожен сервер має свої. Перевірте, чи дозволено цей мод.</dd></dl></article>
@@ -115,9 +119,9 @@ export function MyMods({ mods, latest, inst, running, say, changed, open: go, ca
             <button className="btn-2 !px-2 hover:!border-error hover:!text-error" disabled={lock} aria-label={`Видалити ${m.name}`} onClick={() => setDrop(m)}><Icon n="delete" /></button>
           </div>
         </div>); })}</section>
-        : <section className="card relative flex flex-col items-center gap-gutter-md py-section text-center"><Ticks /><Icon n="box" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть ваші моди</h2><p className="text-on-surface-variant">Оберіть мод у каталозі або встановіть файл .hudmod.</p><button className="btn-1" onClick={catalog}>До каталогу</button></section>}
+        : <section className="card relative flex flex-col items-center gap-gutter-md py-section text-center"><Ticks /><Icon n="box" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть ваші моди</h2><p className="text-on-surface-variant">Додайте мод із каталогу або встановіть файл .hudmod.</p><button className="btn-1" onClick={catalog}>До каталогу</button></section>}
       {drop && <Modal title={`Видалити ${drop.name}?`} onClose={() => setDrop(null)}><p>HUD+ поверне в грі попередні текстури й видалить файли мода.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => { const m = drop; setDrop(null); void act(() => api.removeMod(m.id), `${m.name}: видалено`); }}>Видалити мод</button></div></Modal>}
-      {all && <Modal title="Повернути оригінальну гру?" onClose={() => setAll(false)}><p>Усі змінені архіви стануть такими, якими були до HUD+. Моди вимкнуться, а автовставка в проєктах зупиниться. Файли модів і проєктів залишаться.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setAll(false)}>Скасувати</button><button className="btn-1" onClick={() => { setAll(false); void act(() => api.restoreGame(), 'Оригінальні файли гри повернуто'); }}>Повернути гру</button></div></Modal>}
+      {all && <Modal title="Повернути оригінальну гру?" onClose={() => setAll(false)}><p>Усі змінені архіви стануть такими, якими були до HUD+. Моди вимкнуться, а автовставка в проєктах зупиниться. Редукси повернуться в бібліотеку HUD+. Файли модів, проєктів і редуксів залишаться.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setAll(false)}>Скасувати</button><button className="btn-1" onClick={() => { setAll(false); void act(() => api.restoreGame(), 'Оригінальні файли гри повернуто'); }}>Повернути гру</button></div></Modal>}
     </main>
   );
 }

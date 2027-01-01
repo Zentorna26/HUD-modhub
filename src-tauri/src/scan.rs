@@ -64,7 +64,17 @@ pub fn run(root: &Path) -> Result<Scan> {
         s.weapons.iter_mut().for_each(|w| w.main = true);
         return Ok(s);
     }
-    let mut files = vec![root.join("update/update.rpf")];
+    for f in files(root) {
+        archive(&f, &mut s);
+    }
+    s.weapons.sort_by(|a, b| a.name.cmp(&b.name).then(rank(&b.archive).cmp(&rank(&a.archive))).then(a.archive.cmp(&b.archive)));
+    for i in 0..s.weapons.len() { s.weapons[i].main = i == 0 || s.weapons[i].name != s.weapons[i - 1].name }
+    Ok(s)
+}
+
+/// Усі окремі архіви гри, в яких може бути зброя або які замінює редукс.
+pub fn files(root: &Path) -> Vec<PathBuf> {
+    let mut files = vec![root.join("update/update.rpf"), root.join("update/update2.rpf")];
     for dir in ["update/x64/dlcpacks", "x64/dlcpacks"] {
         if let Ok(d) = std::fs::read_dir(root.join(dir)) {
             files.extend(d.filter_map(|e| Some(e.ok()?.path().join("dlc.rpf"))));
@@ -73,13 +83,9 @@ pub fn run(root: &Path) -> Result<Scan> {
     if let Ok(d) = std::fs::read_dir(root) {
         files.extend(d.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "rpf")));
     }
+    files.retain(|f| f.is_file());
     files.sort();
-    for f in files.iter().filter(|f| f.is_file()) {
-        archive(f, &mut s);
-    }
-    s.weapons.sort_by(|a, b| a.name.cmp(&b.name).then(rank(&b.archive).cmp(&rank(&a.archive))).then(a.archive.cmp(&b.archive)));
-    for i in 0..s.weapons.len() { s.weapons[i].main = i == 0 || s.weapons[i].name != s.weapons[i - 1].name }
-    Ok(s)
+    files
 }
 
 /// Пізніші оновлення гри перекривають попередні: patchday > інші DLC > основні архіви.

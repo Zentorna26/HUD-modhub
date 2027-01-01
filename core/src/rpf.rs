@@ -4,7 +4,8 @@
 use crate::{journal::{Journal, Patch}, keys};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const BLOCK: u64 = 512;
@@ -38,6 +39,12 @@ pub struct Entry {
     /// Зсув і розмір від початку свого архіву.
     off: u64,
     pub size: u64,
+    packed: bool,
+}
+impl Entry {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
 }
 
 struct Level {
@@ -90,13 +97,14 @@ fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
         let r = &rows[i * 16..i * 16 + 16];
         let (a, b) = (u32at(r, 8), u32at(r, 12));
         if u32at(r, 4) == DIR {
-            entries.push(Entry { path: name(u32at(r, 0) as usize)?, kind: Kind::Dir { first: a, count: b }, index: i, off: 0, size: 0 });
+            entries.push(Entry { path: name(u32at(r, 0) as usize)?, kind: Kind::Dir { first: a, count: b }, index: i, off: 0, size: 0, packed: false });
             continue;
         }
         let q = u64::from_le_bytes(r[..8].try_into().unwrap());
         let off = ((q >> 40) & 0x7F_FFFF) * BLOCK;
         let mut size = (q >> 16) & 0xFF_FFFF;
         let kind = if q >> 63 == 1 { Kind::Res { sys: a, gfx: b } } else { Kind::Bin { plain: a, enc: b } };
+        let packed = matches!(kind, Kind::Bin { .. }) && size > 0;
         if let (Kind::Bin { plain, .. }, 0) = (&kind, size) {
             size = *plain as u64;
         }
@@ -105,7 +113,7 @@ fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
             let h = read_at(f, base + off, 16)?;
             size = h[7] as u64 | (h[14] as u64) << 8 | (h[5] as u64) << 16 | (h[2] as u64) << 24;
         }
-        entries.push(Entry { path: name((q & 0xFFFF) as usize)?, kind, index: i, off, size });
+        entries.push(Entry { path: name((q & 0xFFFF) as usize)?, kind, index: i, off, size, packed });
     }
     // Повні шляхи.
     let mut stack = vec![(0usize, String::new())];
@@ -177,7 +185,7 @@ impl Rpf {
     pub fn find(&self, name: &str) -> Result<&Entry> {
         self.entries().iter().find(|e| e.path.eq_ignore_ascii_case(name)).with_context(|| format!("в архіві немає файлу {name}"))
     }
-    /// Читає файл. Ресурси повертаються з правильним заголовком RSC7, як після експорту з OpenIV.
+    /// Читає файл: звичайні розшифровує й розпаковує. Ресурси повертаються з правильним заголовком RSC7, як після експорту з OpenIV.
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
         let mut f = File::open(&self.file)?;
         let mut b = read_at(&mut f, self.levels.last().unwrap().base + e.off, e.size as usize)?;
@@ -192,7 +200,19 @@ impl Rpf {
                 b[8..12].copy_from_slice(&sys.to_le_bytes());
                 b[12..16].copy_from_slice(&gfx.to_le_bytes());
             }
-            Kind::Bin { enc, .. } => ensure!(enc == 0, "файл зашифровано"),
+            Kind::Bin { plain, enc } => {
+                if enc != 0 {
+                    // Ключ окремого файлу залежить від його назви та розпакованого розміру.
+                    let aes = self.levels.last().unwrap().enc == AES;
+                    keys::with(|k| if aes { k.aes(&mut b) } else { k.ng(&mut b, e.name(), plain) }).context("файл зашифровано, а ключі ще не прочитано. Вкажіть папку гри в налаштуваннях")?;
+                }
+                if e.packed {
+                    let mut out = Vec::with_capacity(plain as usize);
+                    DeflateDecoder::new(&b[..]).take(plain as u64 + 1).read_to_end(&mut out).context("не вдалося розпакувати файл")?;
+                    ensure!(out.len() == plain as usize, "файл в архіві пошкоджено");
+                    b = out;
+                }
+            }
             Kind::Dir { .. } => bail!("це папка"),
         }
         Ok(b)
@@ -209,7 +229,7 @@ impl Rpf {
         }
         (end >= p + need).then_some(p)
     }
-    /// Готує заміну кількох ресурсів, не чіпаючи архів.
+    /// Готує заміну кількох файлів, не чіпаючи архів.
     pub fn plan(&self, items: &[(String, Vec<u8>)]) -> Result<Vec<Patch>> {
         let last = self.levels.len() - 1;
         let lv = &self.levels[last];
@@ -221,28 +241,52 @@ impl Rpf {
         // Окремі файли в AES-архіві після зміни типу стали б нечитабельними для гри.
         ensure!(!self.levels.iter().any(|l| l.enc == AES && l.entries.iter().any(|e| matches!(e.kind, Kind::Bin { enc, .. } if enc != 0))), "цей старий тип архіву HUD+ змінювати не вміє");
         ensure!(self.levels.len() <= 2, "глибше одного вкладеного архіву запис поки не підтримується");
-        let total: u64 = items.iter().map(|(_, d)| up(d.len() as u64)).sum();
+        // Дані в тому вигляді, в якому вони лежатимуть в архіві: (рядок запису, вміст, чи стиснуто).
+        let mut ready = vec![];
+        for (name, d) in items {
+            let e = self.find(name)?;
+            match e.kind {
+                Kind::Res { .. } => {
+                    ensure!(d.len() > 16 && &d[..4] == RSC7, "{name}: файл пошкоджено, немає заголовка RSC7");
+                    ensure!(d.len() < MAX_RES, "{name}: файл завеликий (понад 16 МБ)");
+                    ready.push((e, d.clone(), false));
+                }
+                Kind::Bin { .. } => {
+                    ensure!(!name.to_lowercase().ends_with(".rpf"), "{name}: вкладений архів цілком замінити не можна, міняйте файли в ньому");
+                    ensure!(!d.is_empty() && d.len() < u32::MAX as usize, "{name}: неправильний розмір файлу");
+                    // Нестиснуті файли гра читає напряму, тому такими й лишаємо.
+                    let z = if e.packed { let mut z = DeflateEncoder::new(vec![], Compression::best()); z.write_all(d)?; z.finish()? } else { vec![] };
+                    let packed = !z.is_empty() && z.len() < d.len() && z.len() < MAX_RES;
+                    ready.push((e, if packed { z } else { d.clone() }, packed));
+                }
+                Kind::Dir { .. } => bail!("{name}: це папка"),
+            }
+        }
+        let total: u64 = ready.iter().map(|(_, d, _)| up(d.len() as u64)).sum();
         let (mut data, mut rows) = (vec![], vec![]);
         // Одне місце для всіх файлів: дірка або кінець архіву.
         let start = self.gap(last, total, inner_len).unwrap_or_else(|| up(inner_len));
         let grown = (start + total).max(inner_len);
         let mut at = start;
-        for (name, d) in items {
-            let e = self.find(name)?;
-            ensure!(matches!(e.kind, Kind::Res { .. }), "{name}: замінювати можна лише ресурси");
-            ensure!(d.len() > 16 && &d[..4] == RSC7, "{name}: файл пошкоджено, немає заголовка RSC7");
-            ensure!(d.len() < MAX_RES, "{name}: файл завеликий (понад 16 МБ)");
+        for ((e, d, packed), (_, src)) in ready.into_iter().zip(items) {
             ensure!(at / BLOCK < 0x7F_FFFF, "архів завеликий (понад 4 ГБ)");
-            let mut padded = d.clone();
-            padded.resize(up(d.len() as u64) as usize, 0);
+            let len = d.len() as u64;
             let old = &lv.toc[16 + e.index * 16..][..16];
-            let q = u64::from_le_bytes(old[..8].try_into().unwrap());
-            let nq = (q & 0xFFFF) | (d.len() as u64) << 16 | (at / BLOCK) << 40 | 1 << 63;
-            let mut row = nq.to_le_bytes().to_vec();
-            row.extend_from_slice(&d[8..16]);
+            let name = u64::from_le_bytes(old[..8].try_into().unwrap()) & 0xFFFF;
+            let mut row;
+            if matches!(e.kind, Kind::Res { .. }) {
+                row = (name | len << 16 | (at / BLOCK) << 40 | 1 << 63).to_le_bytes().to_vec();
+                row.extend_from_slice(&d[8..16]);
+            } else {
+                row = (name | if packed { len << 16 } else { 0 } | (at / BLOCK) << 40).to_le_bytes().to_vec();
+                row.extend_from_slice(&(src.len() as u32).to_le_bytes());
+                row.extend_from_slice(&0u32.to_le_bytes());
+            }
+            let mut padded = d;
+            padded.resize(up(len) as usize, 0);
             rows.push((e.index as u64, row));
             data.push((at, padded));
-            at += up(d.len() as u64);
+            at += up(len);
         }
         let mut out = vec![];
         let mut base = lv.base;

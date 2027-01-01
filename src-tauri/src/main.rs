@@ -2,6 +2,7 @@
 mod mods;
 mod net;
 mod pack;
+mod redux;
 mod scan;
 mod update;
 
@@ -31,6 +32,9 @@ struct Project {
     auto: bool,
     /// Забирати файли з «Завантажень».
     downloads: bool,
+    /// Скін для зброї всередині редуксу: переїжджає разом із ним.
+    #[serde(default)]
+    redux: Option<String>,
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -40,6 +44,7 @@ struct Config {
     /// Порядок важливий: пізніші моди лежать поверх попередніх.
     mods: Vec<mods::Installed>,
     author: Option<String>,
+    reduxes: Vec<redux::Redux>,
 }
 #[derive(Serialize, Clone, Default)]
 struct Status {
@@ -191,7 +196,8 @@ fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, a
         fs::create_dir_all(dir.join("з гри"))?;
         for (_, y) in &files { save_textures(y, &dir.join("з гри"))? }
         let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
-        let p = Project { id, name, weapon, archive, dir, auto: true, downloads: true };
+        let redux = redux::owner(&app, &s.config.lock().unwrap().clone(), &archive);
+        let p = Project { id, name, weapon, archive, dir, auto: true, downloads: true, redux };
         s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
         s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
         Ok(p)
@@ -314,20 +320,32 @@ fn rollback(app: AppHandle, s: State<App>, id: String, all: bool) -> Res<usize> 
         ensure!(!game_running(), "закрийте гру та OpenIV, а тоді повторіть");
         let _g = s.op.lock().unwrap();
         let file = open(&p.archive)?.file;
-        let j = Journal::new(&file);
-        if !all && j.records()?.last().is_some_and(|r| r.label.starts_with(mods::MARK)) { anyhow::bail!("останню зміну зробив мод. Вимкніть його у «Моїх модах»") }
-        let here = |a: &Path| Rpf::open(a).is_ok_and(|r| r.file == file);
-        s.edit(|c| {
-            c.projects.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.auto = false);
-            if all { c.mods.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.enabled = false) }
-            Ok(())
-        })?;
-        let mut n = 0;
-        while j.rollback_last()?.is_some() { n += 1; if !all { break } }
-        if all { layers::forget(&file) } else { let r = open(&p.archive)?; layers::Bases::new(&r, &p.archive).resync(&r)? }
+        let n = undo(&s, &file, all)?;
         s.set(&app, &id, "paused", if all { "Файли гри повернуто" } else { "Останню зміну скасовано" }, vec![]);
         Ok(n)
     })())
+}
+
+/// Скасовує останню зміну файлу або всі.
+fn undo(s: &App, file: &Path, all: bool) -> Result<usize> {
+    let j = Journal::new(file);
+    let last = j.records()?.pop();
+    if !all && last.as_ref().is_some_and(|r| redux::by_mod(&r.label)) { anyhow::bail!("останню зміну зробив мод. Вимкніть його у «Моїх модах» або поверніть усе") }
+    let here = |a: &Path| a.starts_with(file);
+    s.edit(|c| {
+        c.projects.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.auto = false);
+        if all { c.mods.iter_mut().filter(|x| here(&x.archive)).for_each(|x| x.enabled = false) }
+        Ok(())
+    })?;
+    let mut n = 0;
+    while j.rollback_last()?.is_some() { n += 1; if !all { break } }
+    if all { layers::forget(file); return Ok(n) }
+    if let Some(l) = last { layers::undo(file, l.id)? }
+    // Основи ведуться окремо для кожного вкладеного архіву.
+    let top = open(file)?;
+    layers::Bases::new(&top, file).resync(&top)?;
+    for e in top.inner() { let p = file.join(&e.path); if let Ok(r) = Rpf::open(&p) { layers::Bases::new(&r, &p).resync(&r)? } }
+    Ok(n)
 }
 
 /// Забирає з «Завантажень» нові файли, назви яких підходять до проєкту.
@@ -470,13 +488,13 @@ fn main() {
             }
             let h = app.handle().clone();
             let k = h.clone();
-            std::thread::spawn(move || load_keys(&k));
+            std::thread::spawn(move || { load_keys(&k); let _ = redux::repair(&k); });
             let u = h.clone();
             std::thread::spawn(move || { update::cleanup(); run_update(u, true) });
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, update_project, forget_project, project_view, project_scene, add_files, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

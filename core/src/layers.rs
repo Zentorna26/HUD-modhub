@@ -57,6 +57,20 @@ impl Bases {
     pub fn wrote(&self, entry: &str, data: &[u8]) -> Result<()> {
         Ok(fs::write(self.file(entry, "json"), serde_json::to_vec(&Mark { entry: entry.into(), last: sha(data) })?)?)
     }
+    /// Чи є для файлу збережена основа, тобто чи міняли його моди або проєкти.
+    pub fn tracked(&self, entry: &str) -> bool {
+        self.file(entry, "json").is_file()
+    }
+    /// Міняє саму основу: правка редуксу лежить під модами. Повертає попередню.
+    pub fn set(&self, r: &Rpf, entry: &str, data: &[u8]) -> Result<Vec<u8>> {
+        let old = self.get(r, entry)?;
+        fs::write(self.file(entry, "ytd"), data)?;
+        Ok(old)
+    }
+    /// Запам'ятовує основу, яку треба повернути разом зі зміною `id`.
+    pub fn keep(&self, entry: &str, id: u32, old: &[u8]) -> Result<()> {
+        Ok(fs::write(self.file(entry, &format!("{id}.prev")), old)?)
+    }
     /// Після скасування останньої зміни архів знову містить старіший вміст від HUD+.
     pub fn resync(&self, r: &Rpf) -> Result<()> {
         for e in r.entries().iter().filter(|e| self.file(&e.path, "json").is_file()) {
@@ -64,6 +78,15 @@ impl Bases {
         }
         Ok(())
     }
+}
+/// Повертає основи, які змінив запис журналу `id`.
+pub fn undo(file: &Path, id: u32) -> Result<()> {
+    let Ok(d) = fs::read_dir(Journal::new(file).dir().join("base")) else { return Ok(()) };
+    let end = format!(".{id}.prev");
+    for p in d.filter_map(|e| Some(e.ok()?.path())) {
+        if let Some(n) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(&end)) { fs::rename(&p, p.with_file_name(format!("{n}.ytd")))? }
+    }
+    Ok(())
 }
 /// Забуває всі основи архіву. Викликається після повного відкату.
 pub fn forget(file: &Path) {

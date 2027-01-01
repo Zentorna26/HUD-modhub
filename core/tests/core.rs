@@ -331,3 +331,69 @@ fn key_found_by_hash() {
     assert!(Keys::from_bytes(&vec![0; hudplus::keys::SIZE]).is_err());
     assert!(Keys::unlock(&key, &[5; 4096]).is_err());
 }
+
+/// Звичайні файли редуксу (visualsettings.dat, timecycle): стиснуті й ні, у вкладеному архіві теж.
+#[test]
+fn plain_files() {
+    let d = dir("bin");
+    let text = "heightReflect.width 100.0\r\n".repeat(400).into_bytes();
+    let inner = rpf(&[("a.dat", text.clone()), ("w_other.ytd", ytd("w_other", 7)), ("b.xml", b"<x/>".to_vec())]);
+    let f = d.join("update.rpf");
+    fs::write(&f, rpf(&[("in.rpf", inner), ("zz.ytd", ytd("zz", 1))])).unwrap();
+    let before = fs::read(&f).unwrap();
+    let p = f.join("in.rpf");
+    let open = || Rpf::open(&p).unwrap();
+    let get = |n: &str| { let r = open(); r.read(r.find(n).unwrap()).unwrap() };
+    assert_eq!(get("a.dat"), text);
+    let (long, short) = ("new value 1\r\n".repeat(3000).into_bytes(), b"<y/>".to_vec());
+    open().replace("t", &[("a.dat".into(), long.clone()), ("b.xml".into(), short.clone())]).unwrap();
+    assert!(get("a.dat") == long && get("b.xml") == short);
+    assert_eq!(get("w_other.ytd"), ytd("w_other", 7));
+    let o = Rpf::open(&f).unwrap();
+    assert_eq!(o.read(o.find("zz.ytd").unwrap()).unwrap(), ytd("zz", 1));
+    assert!(o.replace("t", &[("in.rpf".into(), b"x".to_vec())]).is_err(), "вкладений архів цілком не міняємо");
+    Journal::new(&f).rollback_last().unwrap();
+    assert!(fs::read(&f).unwrap() == before);
+}
+
+/// Правка редуксу лежить під модом: вимкнений мод її не губить, а відкат повертає і файл, і основу.
+#[test]
+fn edit_under_mod() {
+    let d = dir("under");
+    let f = d.join("weapons.rpf");
+    fs::write(&f, weapons()).unwrap();
+    let before = fs::read(&f).unwrap();
+    let m = d.join("skin/w_gun_tint.png");
+    png(&m, 64, 64);
+    let apply = |layers: &[Vec<PathBuf>]| {
+        let r = Rpf::open(&f).unwrap();
+        let b = Bases::new(&r, &f);
+        let e = targets(&r, &[m.clone()]).unwrap().into_keys().collect();
+        let items = compose(&r, &b, &e, layers).unwrap();
+        let id = r.replace("t", &items).unwrap();
+        for (n, x) in &items { b.wrote(n, x).unwrap() }
+        id
+    };
+    let get = || { let r = Rpf::open(&f).unwrap(); r.read(r.find("w_gun.ytd").unwrap()).unwrap() };
+    let orig = get();
+    apply(&[vec![m.clone()]]);
+    let modded = get();
+    // Правка основи з увімкненим модом, а потім мод вимикають.
+    let edit = ytd("w_gun_tint", 9);
+    let r = Rpf::open(&f).unwrap();
+    let b = Bases::new(&r, &f);
+    assert!(b.tracked("w_gun.ytd"));
+    let old = b.set(&r, "w_gun.ytd", &edit).unwrap();
+    assert_eq!(old, orig);
+    assert!(get() == modded, "поки мод увімкнено, видно його");
+    let id = apply(&[]);
+    b.keep("w_gun.ytd", id, &old).unwrap();
+    assert!(get() == edit);
+    Journal::new(&f).rollback_last().unwrap();
+    hudplus::layers::undo(&f, id).unwrap();
+    b.resync(&Rpf::open(&f).unwrap()).unwrap();
+    apply(&[]);
+    assert!(get() == orig, "після відкату основа знову оригінальна");
+    while Journal::new(&f).rollback_last().unwrap().is_some() {}
+    assert!(fs::read(&f).unwrap() == before);
+}
