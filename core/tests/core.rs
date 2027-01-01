@@ -147,6 +147,10 @@ fn bad_input_changes_nothing() {
     assert!(r.replace("t", &[("w_gun.ytd".into(), b"MZ garbage garbage".to_vec())]).is_err());
     let mut enc = weapons();
     enc[12..16].copy_from_slice(&0x0FEF_FFFFu32.to_le_bytes());
+    // Позначка NG на відкритому змісті не заважає, а справді нечитабельний зміст — помилка.
+    fs::write(&f, &enc).unwrap();
+    assert!(Rpf::open(&f).is_ok());
+    enc[16..120].iter_mut().enumerate().for_each(|(i, b)| *b ^= (i * 37 + 91) as u8);
     fs::write(&f, enc).unwrap();
     assert!(Rpf::open(&f).is_err());
 }
@@ -312,10 +316,11 @@ fn encrypted_archives() {
     Journal::new(&f).rollback_last().unwrap();
     assert!(fs::read(&f).unwrap() == locked);
 
-    // Перейменований архів не розшифрується, але й не зламається.
+    // Перейменований архів теж відкривається: ключ знаходимо перебором.
     let g = d.join("copy.rpf");
     fs::write(&g, &locked).unwrap();
-    assert!(Rpf::open(&g).is_err());
+    let r = Rpf::open(&g.join("weapons.rpf")).unwrap();
+    assert_eq!(r.read(r.find("w_other.ytd").unwrap()).unwrap(), ytd("w_other", 7));
 }
 
 #[test]
@@ -426,4 +431,20 @@ fn loose_files_and_models() {
         let r = Rpf::open(&g).unwrap();
         assert!(&r.read(r.find("w_gun_hi.ydr").unwrap()).unwrap() == want);
     }
+}
+
+/// Чужі програми лишають в архівах дрібний безлад: чужу позначку шифрування, зіпсовану назву.
+#[test]
+fn untidy_archives() {
+    let d = dir("untidy");
+    let mut inner = rpf(&[("w_gun.ytd", ytd("w_gun", 1)), ("zz.dat", b"text".to_vec())]);
+    inner[12..16].copy_from_slice(&0x5058_4643u32.to_le_bytes());
+    // Назва другого файлу вказує в нікуди.
+    let o = (0..3).map(|i| 16 + i * 16).find(|o| u32::from_le_bytes(inner[o + 4..o + 8].try_into().unwrap()) != 0x7FFF_FF00 && inner[o + 7] >> 7 == 0).unwrap();
+    inner[o..o + 2].copy_from_slice(&0xFFF0u16.to_le_bytes());
+    let f = d.join("dlc.rpf");
+    fs::write(&f, rpf(&[("weapons.rpf", inner)])).unwrap();
+    let r = Rpf::open(&f.join("weapons.rpf")).unwrap();
+    assert_eq!(r.read(r.find("w_gun.ytd").unwrap()).unwrap(), ytd("w_gun", 1));
+    assert_eq!(r.entries().len(), 3);
 }

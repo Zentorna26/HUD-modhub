@@ -38,6 +38,14 @@ pub fn part(entry: &str, weapon: &str) -> bool {
     s.strip_prefix(weapon).map(|r| r.trim_end_matches("_hi")).is_some_and(|r| r.is_empty() || r.strip_prefix("_mag").is_some_and(|d| d.chars().all(|c| c.is_ascii_digit())))
 }
 
+/// Зброя, якій належить файл корпусу (.ytd або .ydr). Магазини самі по собі зброєю не рахуємо.
+pub fn gun(entry: &str) -> Option<String> {
+    let b = base(entry);
+    let b = if let Some(m) = b.strip_suffix(".ydr") { m.trim_end_matches("_hi").to_string() } else if entry.to_lowercase().ends_with(".ytd") { b } else { return None };
+    let mag = b.rsplit_once("_mag").is_some_and(|(_, d)| d.chars().all(|c| c.is_ascii_digit()));
+    (b.starts_with("w_") && !mag).then_some(b)
+}
+
 fn weapons(r: &Rpf, archive: &Path, out: &mut Vec<Weapon>) {
     let mut names: Vec<_> = r.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".ytd")).map(|e| base(&e.path)).filter(|b| b.starts_with("w_") && !b.contains("_mag")).collect();
     names.sort();

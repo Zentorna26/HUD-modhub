@@ -1,6 +1,6 @@
 [package]
 name = "hudplus-modhub"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 
 [build-dependencies]
@@ -17,9 +17,11 @@ anyhow = "1"
 sha2 = "0.10"
 fs4 = "0.13"
 zip = { version = "2", default-features = false, features = ["deflate", "deflate64", "lzma"] }
+unrar = "0.5"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

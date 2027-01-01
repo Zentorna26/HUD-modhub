@@ -13,7 +13,6 @@ const BLOCK: u64 = 512;
 const DIR: u32 = 0x7FFF_FF00;
 const OPEN: u32 = 0x4E45_504F;
 const AES: u32 = 0x0FFF_FFF9;
-const NG: u32 = 0x0FEF_FFFF;
 const RSC7: &[u8; 4] = b"RSC7";
 const MAX_RES: usize = 0xFF_FFFF;
 
@@ -74,18 +73,24 @@ fn read_at(f: &mut File, off: u64, len: usize) -> Result<Vec<u8>> {
 fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
     let h = read_at(f, base, 16)?;
     ensure!(&h[..4] == b"7FPR", "це не архів GTA V (RPF7)");
-    let (n, names_len, enc) = (u32at(&h, 4) as usize, u32at(&h, 8) as usize, u32at(&h, 12));
+    // Старші біти довжини назв: зсув для архівів, де назв понад 64 КБ.
+    let (n, names_len, shift, enc) = (u32at(&h, 4) as usize, (u32at(&h, 8) & 0x0FFF_FFFF) as usize, (u32at(&h, 8) >> 28) & 7, u32at(&h, 12));
     ensure!(n > 0 && (n as u64) * 16 + names_len as u64 <= limit, "пошкоджений зміст архіву");
     let mut toc = read_at(f, base + 16, n * 16 + names_len)?;
-    match enc {
-        0 | OPEN => {}
-        NG | AES => {
-            let (rows, names) = toc.split_at_mut(n * 16);
-            keys::with(|k| for p in [rows, names] { if enc == NG { k.ng(p, file, limit as u32) } else { k.aes(p) } })
-                .context("зміст архіву зашифровано, а ключі з GTA5.exe ще не прочитано. Вкажіть папку гри в налаштуваннях або один раз збережіть архів через OpenIV")?;
-            ensure!(u32at(&toc, 4) == DIR, "не вдалося розшифрувати зміст архіву. Якщо файл перейменовано, поверніть йому початкову назву");
-        }
-        _ => bail!("невідомий тип шифрування архіву"),
+    // Перший запис завжди коренева папка: за ним видно, чи зміст читабельний.
+    let root = |b: &[u8]| u32at(b, 4) == DIR && (u32at(b, 8) as u64 + u32at(b, 12) as u64) <= n as u64;
+    // Позначку шифрування інші програми іноді лишають неправильною, тому дивимося на сам зміст.
+    if !root(&toc) {
+        let (rows, names) = toc.split_at_mut(n * 16);
+        let done = keys::with(|k| {
+            let test = |f: &dyn Fn(&mut [u8])| { let mut b = rows[..16].to_vec(); f(&mut b); root(&b) };
+            // Ключ залежить від назви й розміру. Якщо файл перейменували або дописали, підходить інший зі ста одного.
+            let first = keys::Keys::ng_index(file, limit as u32);
+            if let Some(i) = std::iter::once(first).chain(0..101).find(|i| test(&|b| k.ng_with(b, *i))) { for p in [rows, names] { k.ng_with(p, i) } return true }
+            if test(&|b| k.aes(b)) { for p in [rows, names] { k.aes(p) } return true }
+            false
+        });
+        ensure!(done.context("зміст архіву зашифровано, а ключі з GTA5.exe ще не прочитано. Вкажіть папку гри в налаштуваннях або один раз збережіть архів через OpenIV")?, "зміст архіву пошкоджено або зашифровано невідомим способом (тип {enc:08X})");
     }
     let (rows, names) = toc.split_at(n * 16);
     let name = |o: usize| -> Result<String> {
@@ -93,12 +98,14 @@ fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
         let e = s.iter().position(|c| *c == 0).context("пошкоджена назва")?;
         Ok(String::from_utf8_lossy(&s[..e]).into_owned())
     };
+    // Один зіпсований запис не має ховати решту архіву.
+    let name = |i: usize, o: usize| name(o).unwrap_or_else(|_| format!("невідомий_{i}"));
     let mut entries = Vec::with_capacity(n);
     for i in 0..n {
         let r = &rows[i * 16..i * 16 + 16];
         let (a, b) = (u32at(r, 8), u32at(r, 12));
         if u32at(r, 4) == DIR {
-            entries.push(Entry { path: name(u32at(r, 0) as usize)?, kind: Kind::Dir { first: a, count: b }, index: i, off: 0, size: 0, packed: false });
+            entries.push(Entry { path: name(i, (u32at(r, 0) as usize) << shift), kind: Kind::Dir { first: a, count: b }, index: i, off: 0, size: 0, packed: false });
             continue;
         }
         let q = u64::from_le_bytes(r[..8].try_into().unwrap());
@@ -111,10 +118,9 @@ fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
         }
         if matches!(kind, Kind::Res { .. }) && size == MAX_RES as u64 {
             // Великі ресурси тримають справжній розмір у власному заголовку.
-            let h = read_at(f, base + off, 16)?;
-            size = h[7] as u64 | (h[14] as u64) << 8 | (h[5] as u64) << 16 | (h[2] as u64) << 24;
+            if let Ok(h) = read_at(f, base + off, 16) { size = h[7] as u64 | (h[14] as u64) << 8 | (h[5] as u64) << 16 | (h[2] as u64) << 24; }
         }
-        entries.push(Entry { path: name((q & 0xFFFF) as usize)?, kind, index: i, off, size, packed });
+        entries.push(Entry { path: name(i, ((q & 0xFFFF) as usize) << shift), kind, index: i, off, size, packed });
     }
     // Повні шляхи.
     let mut stack = vec![(0usize, String::new())];
@@ -124,7 +130,7 @@ fn level(f: &mut File, base: u64, limit: u64, file: &str) -> Result<Level> {
         ensure!(seen <= n, "пошкоджене дерево папок");
         let Kind::Dir { first, count } = entries[i].kind else { bail!("пошкоджене дерево папок") };
         for c in first as usize..first as usize + count as usize {
-            let e = entries.get_mut(c).context("пошкоджене дерево папок")?;
+            let Some(e) = entries.get_mut(c) else { break };
             e.path = format!("{prefix}{}", e.path);
             if matches!(e.kind, Kind::Dir { .. }) {
                 stack.push((c, format!("{}/", e.path)));
@@ -162,7 +168,8 @@ impl Rpf {
             let l = levels.last().unwrap();
             let e = l.entries.iter().find(|e| e.path.eq_ignore_ascii_case(&cur)).with_context(|| format!("в архіві немає {cur}"))?;
             let Kind::Bin { plain, .. } = e.kind else { bail!("{cur} не є архівом") };
-            ensure!(e.size == plain as u64, "вкладений архів стиснуто, такий формат не підтримується");
+            ensure!(!e.packed, "архів стиснуто. Під час додавання HUD+ дістає такі архіви окремим записом");
+            let _ = plain;
             let (i, base, size) = (e.index, l.base + e.off, e.size);
             let n = name(&e.path);
             levels.push(level(&mut f, base, size, &n)?);
@@ -181,7 +188,7 @@ impl Rpf {
     }
     /// Нестиснуті вкладені архіви цього рівня.
     pub fn inner(&self) -> impl Iterator<Item = &Entry> {
-        self.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".rpf") && matches!(e.kind, Kind::Bin { plain, .. } if plain as u64 == e.size))
+        self.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".rpf") && matches!(e.kind, Kind::Bin { .. }) && !e.packed)
     }
     pub fn find(&self, name: &str) -> Result<&Entry> {
         self.entries().iter().find(|e| e.path.eq_ignore_ascii_case(name)).with_context(|| format!("в архіві немає файлу {name}"))
@@ -241,7 +248,7 @@ impl Rpf {
         };
         // Окремі файли в AES-архіві після зміни типу стали б нечитабельними для гри.
         ensure!(!self.levels.iter().any(|l| l.enc == AES && l.entries.iter().any(|e| matches!(e.kind, Kind::Bin { enc, .. } if enc != 0))), "цей старий тип архіву HUD+ змінювати не вміє");
-        ensure!(self.levels.len() <= 2, "глибше одного вкладеного архіву запис поки не підтримується");
+        ensure!(self.levels.len() <= 2, "у цьому архіві зміни поки не підтримуються: він лежить надто глибоко. Поставте скін у гру або зробіть із нього проєкт у файлі гри");
         // Дані в тому вигляді, в якому вони лежатимуть в архіві: (рядок запису, вміст, чи стиснуто).
         let mut ready = vec![];
         for (name, d) in items {

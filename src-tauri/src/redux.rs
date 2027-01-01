@@ -71,7 +71,7 @@ fn exe(c: &Config) -> String {
     m.map(|m| format!("{}-{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()))).unwrap_or_default()
 }
 
-fn room(dir: &Path, need: u64) -> Result<()> {
+pub fn room(dir: &Path, need: u64) -> Result<()> {
     let have = fs4::available_space(dir).unwrap_or(u64::MAX);
     let gb = |n: u64| format!("{:.1} ГБ", n as f64 / 1e9);
     ensure!(have > need + (300 << 20), "на диску замало місця: потрібно {}, вільно {}", gb(need + (300 << 20)), gb(have));
@@ -227,9 +227,6 @@ pub fn reduxes(app: AppHandle, s: State<App>) -> Res<Vec<Row>> {
 fn tidy(p: &Path) -> String { format!("{}.rpf", crate::clean(p)) }
 #[derive(Serialize, Default)]
 pub struct Added { ids: Vec<String>, /** Програми, скрипти та вкладені архіви, які HUD+ не бере. */ skipped: Vec<String> }
-/// Типи файлів гри, які має сенс показувати. Усе інше з ZIP не розпаковуємо.
-const GAME: [&str; 22] = ["ytd", "ydr", "ydd", "yft", "ypt", "ytyp", "ymap", "ybn", "ycd", "ymt", "ymf", "gfx", "gxt2", "awc", "rel", "dat", "xml", "meta", "txt", "ini", "cfg", "fxc"];
-
 #[allow(deprecated)]
 fn new_id() -> Result<String> {
     // Кілька файлів з одного ZIP не мають отримати однаковий id.
@@ -239,153 +236,136 @@ fn new_id() -> Result<String> {
     Ok(format!("{:x}", now.max(old + 1)))
 }
 fn short(s: &str) -> String { s.trim().chars().take(60).collect() }
-/// Куди в грі стає файл. dlc.rpf у грі багато: місце підказує папка, в якій він лежав.
-fn guess(all: &[String], file: &str, parent: &str) -> String {
+/// «Patchday 8», «patchday8ng_guns» → 8
+fn patchday(s: &str) -> Option<u32> {
+    let l = s.to_lowercase();
+    l.split("patchday").nth(1)?.trim_start_matches([' ', '_', '-']).chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+/// Куди в грі стає файл. dlc.rpf у грі багато: місце підказують папки, в яких він лежав.
+fn guess(all: &[String], file: &str, path: &str) -> String {
     let same: Vec<&String> = all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(file)).collect();
     if let [t] = same[..] { return t.clone() }
-    let end = format!("/{}/{}", parent.to_lowercase(), file.to_lowercase());
-    same.into_iter().find(|t| t.to_lowercase().ends_with(&end)).cloned().unwrap_or_default()
+    for d in path.rsplit('/').skip(1) {
+        let d = d.to_lowercase();
+        if let Some(t) = same.iter().find(|t| t.to_lowercase().ends_with(&format!("/{d}/{}", file.to_lowercase()))) { return t.to_string() }
+        if let Some(n) = patchday(&d) { if let Some(t) = same.iter().find(|t| t.to_lowercase().contains(&format!("/patchday{n}ng/"))) { return t.to_string() } }
+    }
+    String::new()
 }
 fn push(s: &App, id: &str, name: String, file: String, target: String, place: Place) -> Result<()> {
     s.edit(|c| { c.reduxes.push(Redux { id: id.into(), name: short(&name), file, target, place, names: String::new(), exe: String::new() }); Ok(()) })
 }
 
-/// Додає .rpf або ZIP (також .oiv). Із ZIP кожен .rpf стає окремим записом, а розсипані файли збираються в один.
+/// Додає файли, папки та архіви. Кожен .rpf стає окремим записом, а розсипані файли збираються в один.
 #[tauri::command(async)]
-pub fn redux_add(app: AppHandle, s: State<App>, path: PathBuf, name: String) -> Res<Added> {
+pub fn redux_add(app: AppHandle, s: State<App>, paths: Vec<PathBuf>, name: String) -> Res<Added> {
     say((|| {
-        ensure!(path.is_file(), "файл не знайдено");
         load_keys(&app);
-        let c = s.config.lock().unwrap().clone();
-        let all = outer(&c);
-        let title = if name.trim().is_empty() { crate::stem(&path) } else { name.trim().to_string() };
-        match ext(&path).as_str() {
-            "rpf" => {}
-            "zip" | "oiv" => return unzip(&app, &s, &path, &title, &all),
-            "rar" | "7z" => bail!("HUD+ читає лише ZIP. Розпакуйте цей архів і перетягніть файли .rpf або збережіть його як ZIP"),
-            _ => bail!("потрібен файл .rpf або .zip"),
+        let base = root(&app)?;
+        let mut made: Vec<String> = vec![];
+        let stage = base.join(format!("tmp-{}", new_id()?));
+        let r = add(&app, &s, &paths, name.trim(), &base, &stage, &mut made);
+        let _ = fs::remove_dir_all(&stage);
+        if r.is_err() {
+            // Або все, або нічого.
+            let _ = s.edit(|c| { c.reduxes.retain(|r| !made.contains(&r.id)); Ok(()) });
+            for id in &made { let _ = fs::remove_dir_all(base.join(id)); }
         }
-        let (id, file) = (new_id()?, tidy(&path));
-        let inside = c.game.as_ref().and_then(|g| Some(fs::canonicalize(&path).ok()?.strip_prefix(fs::canonicalize(g).ok()?).ok()?.to_string_lossy().replace('\\', "/")));
-        if let Some(t) = inside {
-            ensure!(!c.reduxes.iter().any(|r| r.place != Place::Library && r.target.eq_ignore_ascii_case(&t)), "цей файл гри вже є у списку");
-            open(&path)?;
-            push(&s, &id, title, file, t, Place::Live)?;
-            return Ok(Added { ids: vec![id], ..Default::default() });
-        }
-        let parent = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-        let dir = root(&app)?.join(&id);
-        fs::create_dir_all(&dir)?;
-        let to = dir.join(&file);
-        let done = (|| {
-            copy(&path, &to, &|p| { let _ = app.emit("redux-progress", p); })?;
-            Rpf::open(&to)?;
-            let t = guess(&all, &file, &parent);
-            push(&s, &id, title, file, t, Place::Library)
-        })();
-        if done.is_err() { let _ = fs::remove_dir_all(&dir); }
-        done.map(|_| Added { ids: vec![id], ..Default::default() })
+        r.map(|skipped| Added { ids: made, skipped })
     })())
 }
-
-fn unzip(app: &AppHandle, s: &App, path: &Path, title: &str, all: &[String]) -> Result<Added> {
-    let mut z = zip::ZipArchive::new(fs::File::open(path)?).context("не вдалося відкрити ZIP: файл пошкоджено або завантажено не повністю")?;
-    let mut out = Added::default();
-    // (номер у ZIP, безпечний шлях)
-    let (mut rpfs, mut loose, mut total, mut extra) = (vec![], vec![], 0u64, 0u64);
-    for i in 0..z.len() {
-        let f = z.by_index_raw(i)?;
-        if f.is_dir() { continue }
-        ensure!(!f.encrypted(), "архів захищено паролем. Розпакуйте його й додайте файли .rpf");
-        let n = f.name().replace('\\', "/");
-        let parts: Vec<&str> = n.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
-        // Шляхи назовні не розпаковуємо ніколи.
-        ensure!(!n.starts_with('/') && !parts.iter().any(|x| *x == ".." || x.contains(':') || x.contains('\0')), "в архіві є небезпечний шлях: {n}");
-        let Some(l) = parts.last() else { continue };
-        if n.starts_with("__MACOSX") || l.starts_with('.') { continue }
-        let x = ext(Path::new(l));
-        if x == "rpf" { rpfs.push((i, parts.join("/"))) } else if GAME.contains(&x.as_str()) { loose.push((i, parts.join("/"))); extra += f.size() } else {
-            if ["exe", "dll", "asi", "bat", "cmd", "ps1", "vbs", "js", "lua", "cs", "msi", "scr", "zip", "rar", "7z", "oiv"].contains(&x.as_str()) { out.skipped.push(l.to_string()) }
+fn add(app: &AppHandle, s: &App, paths: &[PathBuf], name: &str, base: &Path, stage: &Path, made: &mut Vec<String>) -> Result<Vec<String>> {
+    let c = s.config.lock().unwrap().clone();
+    let all = outer(&c);
+    let step = |p: u8| { let _ = app.emit("redux-progress", p); };
+    let mut x = crate::intake::Intake::new(stage.into(), &step)?;
+    let one = paths.len() == 1;
+    for p in paths {
+        let l = p.file_name().unwrap_or_default().to_string_lossy();
+        // Папка, в якій лежав файл, підказує місце в грі: patchday8ng/dlc.rpf.
+        let up = p.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
+        x.take(p, &if p.is_dir() || up.is_empty() { l.into_owned() } else { format!("{up}/{l}") }, false, 0, one)?;
+    }
+    let note = |v: &[String]| if v.is_empty() { String::new() } else { format!(" Пропущено: {}", v.iter().take(4).cloned().collect::<Vec<_>>().join("; ")) };
+    ensure!(x.has_game_files(), "не знайдено файлів гри (.rpf, .ytd, .ydr).{}", note(&x.skipped));
+    ensure!(x.rpfs.len() <= 60, "тут {} архівів .rpf. Виберіть папку самого пака, а не всієї гри", x.rpfs.len());
+    let (rpfs, mut loose, mut skipped) = (x.rpfs, x.loose, x.skipped);
+    // Без .rpf і зброї поруч картинки та тексти не потрібні: вони лише описують пак.
+    if !loose.iter().any(|i| ["ytd", "ydr", "ydd", "yft"].contains(&ext(Path::new(&i.name)).as_str())) && !rpfs.is_empty() { loose.clear() }
+    let title = if !name.is_empty() { name.to_string() } else if one {
+        let n = crate::stem(&paths[0]);
+        let dir = paths[0].parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+        // Самі назви dlc та weapons нічого не кажуть.
+        if paths[0].is_dir() { paths[0].file_name().unwrap_or_default().to_string_lossy().into_owned() } else if ["dlc", "weapons"].contains(&n.to_lowercase().as_str()) && !dir.is_empty() { format!("{dir}: {n}") } else { n }
+    } else { String::new() };
+    let many = rpfs.len() + !loose.is_empty() as usize > 1;
+    let label = |t: &str| match (many, title.is_empty()) { (false, false) => title.clone(), (_, true) => t.to_string(), _ => format!("{title}: {t}") };
+    let game = c.game.as_ref().and_then(|g| fs::canonicalize(g).ok());
+    for i in &rpfs {
+        let file = tidy(Path::new(leaf(&i.name)));
+        let t = { let mut v: Vec<&str> = i.name.rsplit('/').take(2).collect(); v.reverse(); label(&v.join("/")) };
+        let inside = if i.own { None } else { game.as_ref().and_then(|g| Some(fs::canonicalize(&i.at).ok()?.strip_prefix(g).ok()?.to_string_lossy().replace('\\', "/"))) };
+        let id = new_id()?;
+        let go = || -> Result<()> {
+            if let Some(t2) = inside {
+                ensure!(!s.config.lock().unwrap().reduxes.iter().any(|r| r.place != Place::Library && r.target.eq_ignore_ascii_case(&t2)), "цей файл гри вже є у списку");
+                open(&i.at)?;
+                return push(s, &id, t.clone(), file.clone(), t2, Place::Live);
+            }
+            let to = base.join(&id).join(&file);
+            fs::create_dir_all(to.parent().unwrap())?;
+            if !(i.own && fs::rename(&i.at, &to).is_ok()) { copy(&i.at, &to, &step)? }
+            Rpf::open(&to)?;
+            push(s, &id, t.clone(), file.clone(), guess(&all, &file, &i.name), Place::Library)
+        };
+        made.push(id.clone());
+        if let Err(e) = go() {
+            made.pop();
+            let _ = fs::remove_dir_all(base.join(&id));
+            if !many { return Err(e) }
+            skipped.push(format!("{}: {e}", leaf(&i.name)));
             continue;
         }
-        total += f.size();
-    }
-    ensure!(!rpfs.is_empty() || loose.iter().any(|(_, n)| !["txt", "ini", "cfg", "xml"].contains(&ext(Path::new(n)).as_str())), "в архіві немає файлів гри (.rpf, .ytd, .ydr)");
-    let base = root(app)?;
-    fs::create_dir_all(&base)?;
-    room(&base, total + extra)?;
-    let (done, last) = (std::cell::Cell::new(0u64), std::cell::Cell::new(255u8));
-    let mut save = |i: usize, to: &Path| -> Result<()> {
-        let f = z.by_index(i).context("цей спосіб стиснення ZIP не підтримується")?;
-        let (len, name) = (f.size(), f.name().to_string());
-        let mut f = f.take(len + 1);
-        let mut w = fs::File::create(to)?;
-        let (mut buf, mut n) = (vec![0; 1 << 20], 0u64);
-        loop {
-            let k = f.read(&mut buf).with_context(|| format!("{name}: пошкоджено в архіві"))?;
-            if k == 0 { break }
-            w.write_all(&buf[..k])?;
-            n += k as u64;
-            done.set(done.get() + k as u64);
-            let p = (done.get() * 100 / total.max(1)).min(100) as u8;
-            if p != last.get() { last.set(p); let _ = app.emit("redux-progress", p); }
+        // Вкладені архіви, які стиснуто або зашифровано окремо: на місці їх не прочитати, тому дістаємо поруч.
+        let Ok(top) = Rpf::open(&base.join(&id).join(&file)) else { continue };
+        for e in top.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".rpf") && matches!(e.kind, Kind::Bin { plain, .. } if plain < 1 << 31)) {
+            if Rpf::open(&top.file.join(&e.path)).is_ok() { continue }
+            let Ok(b) = top.read(e) else { continue };
+            if !b.starts_with(b"7FPR") { continue }
+            let id = new_id()?;
+            let to = base.join(&id).join(tidy(Path::new(e.name())));
+            fs::create_dir_all(to.parent().unwrap())?;
+            made.push(id.clone());
+            fs::write(&to, b)?;
+            if Rpf::open(&to).is_err() { made.pop(); let _ = fs::remove_dir_all(base.join(&id)); continue }
+            push(s, &id, format!("{t}: {}", e.name()), leaf(&to.to_string_lossy().replace('\\', "/")).to_string(), String::new(), Place::Library)?;
         }
-        ensure!(n == len, "{name}: розмір не збігається з указаним в архіві");
-        Ok(w.sync_all()?)
-    };
-    let mut dirs = vec![];
-    let mut add = |file: &str, label: String, target: String, make: &mut dyn FnMut(&Path) -> Result<()>| -> Result<()> {
+    }
+    ensure!(!made.is_empty() || !loose.is_empty(), "жоден файл не вдалося прочитати.{}", note(&skipped));
+    if loose.is_empty() { return Ok(skipped) }
+    // Спільну верхню папку ховаємо, решта папок розрізняє варіанти скінів.
+    while let Some(d) = loose[0].name.split_once('/').map(|(a, _)| format!("{a}/")) {
+        if !loose.iter().all(|i| i.name.starts_with(&d)) { break }
+        loose.iter_mut().for_each(|i| i.name = i.name[d.len()..].to_string());
+    }
+    room(base, loose.iter().filter_map(|i| fs::metadata(&i.at).ok()).map(|m| m.len()).sum())?;
+    // Назви в одному архіві вміщують до 64 КБ.
+    let (mut groups, mut left) = (vec![vec![]], 60_000usize);
+    for i in loose {
+        if left < i.name.len() + 1 { groups.push(vec![]); left = 60_000 }
+        left = left.saturating_sub(i.name.len() + 1);
+        groups.last_mut().unwrap().push((i.name, i.at));
+    }
+    let n = groups.len();
+    for (k, g) in groups.into_iter().enumerate() {
         let id = new_id()?;
-        let dir = base.join(&id);
-        fs::create_dir_all(&dir)?;
-        dirs.push(dir.clone());
-        make(&dir.join(file))?;
-        out.ids.push(id.clone());
-        push(s, &id, label, file.into(), target, Place::Library)
-    };
-    let many = rpfs.len() + !loose.is_empty() as usize > 1;
-    let go = (|| -> Result<()> {
-        for (i, n) in &rpfs {
-            let file = tidy(Path::new(leaf(n)));
-            let parent = n.rsplit('/').nth(1).unwrap_or_default();
-            let label = if many { format!("{title}: {}", [parent, leaf(n)].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("/")) } else { title.to_string() };
-            add(&file, label, guess(all, &file, parent), &mut |to| { save(*i, to)?; Rpf::open(to).with_context(|| n.clone())?; Ok(()) })?;
-        }
-        if loose.is_empty() { return Ok(()) }
-        // Спільну верхню папку ховаємо, решта папок розрізняє варіанти скінів.
-        while let Some((d, _)) = loose[0].1.split_once('/').map(|(a, b)| (format!("{a}/"), b)) {
-            if !loose.iter().all(|(_, n)| n.starts_with(&d)) { break }
-            loose.iter_mut().for_each(|(_, n)| *n = n[d.len()..].to_string());
-        }
-        // Назви в одному архіві вміщують до 64 КБ.
-        let (mut groups, mut room) = (vec![vec![]], 60_000usize);
-        for x in &loose {
-            if room < x.1.len() + 1 { groups.push(vec![]); room = 60_000 }
-            room -= x.1.len() + 1;
-            groups.last_mut().unwrap().push(x);
-        }
-        let n = groups.len();
-        for (k, g) in groups.into_iter().enumerate() {
-            let label = format!("{title}{}{}", if many { ": окремі файли" } else { "" }, if n > 1 { format!(", частина {}", k + 1) } else { String::new() });
-            add("skins.rpf", label, String::new(), &mut |to| {
-                let tmp = to.with_file_name("tmp");
-                fs::create_dir_all(&tmp)?;
-                let mut v = vec![];
-                for (i, n) in &g { let f = tmp.join(i.to_string()); save(*i, &f)?; v.push((n.clone(), f)) }
-                hudplus::rpf::build(&v, to)?;
-                Ok(fs::remove_dir_all(&tmp)?)
-            })?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = go {
-        // Або весь ZIP, або нічого.
-        let ids = out.ids;
-        let _ = s.edit(|c| { c.reduxes.retain(|r| !ids.contains(&r.id)); Ok(()) });
-        for d in dirs { let _ = fs::remove_dir_all(d); }
-        return Err(e);
+        let to = base.join(&id).join("skins.rpf");
+        fs::create_dir_all(to.parent().unwrap())?;
+        made.push(id.clone());
+        hudplus::rpf::build(&g, &to)?;
+        push(s, &id, format!("{}{}", label("окремі файли"), if n > 1 { format!(", частина {}", k + 1) } else { String::new() }), "skins.rpf".into(), String::new(), Place::Library)?;
     }
-    Ok(out)
+    Ok(skipped)
 }
 #[tauri::command(async)]
 pub fn redux_target(s: State<App>, id: String, target: String) -> Res<()> {
@@ -499,7 +479,10 @@ fn folder(p: &str) -> &str { p.rsplit_once('/').map_or("", |x| x.0) }
 #[derive(Serialize)]
 pub struct Gun { name: String, archive: usize, /** Папка всередині архіву: у паках так розділяють варіанти. */ dir: String, files: Vec<String>, model: bool }
 #[derive(Serialize)]
-pub struct Index { archives: Vec<String>, /** архів, шлях, розмір */ files: Vec<(usize, String, u64)>, weapons: Vec<Gun>, locked: usize }
+pub struct Index { archives: Vec<String>, /** архів, шлях, розмір */ files: Vec<(usize, String, u64)>, weapons: Vec<Gun>, locked: Vec<Locked> }
+/// Вкладений архів, який не вдалося прочитати, і чому.
+#[derive(Serialize)]
+pub struct Locked { path: String, why: String }
 fn place(app: &AppHandle, s: &App, id: &str) -> Result<PathBuf> { let c = s.config.lock().unwrap().clone(); here(app, &c, &get(&c, id)?) }
 fn inner(file: &Path, archive: &str) -> PathBuf { let mut p = file.to_path_buf(); p.extend(archive.split('/').filter(|x| !x.is_empty())); p }
 
@@ -510,14 +493,14 @@ pub fn redux_index(app: AppHandle, s: State<App>, id: String) -> Res<Index> {
         let _g = s.op.lock().unwrap();
         let file = place(&app, &s, &id)?;
         let top = open(&file)?;
-        let mut x = Index { archives: vec![], files: vec![], weapons: vec![], locked: 0 };
+        let mut x = Index { archives: vec![], files: vec![], weapons: vec![], locked: vec![] };
         let add = |x: &mut Index, name: String, r: &Rpf| {
             let n = x.archives.len();
             let mut guns: BTreeSet<(String, String)> = BTreeSet::new();
             for e in r.entries().iter().filter(|e| !matches!(e.kind, Kind::Dir { .. })) {
                 let l = e.path.to_lowercase();
                 if l.ends_with(".rpf") { continue }
-                if l.ends_with(".ytd") { let b = scan::base(&e.path); if b.starts_with("w_") && !b.contains("_mag") { guns.insert((b, folder(&e.path).into())); } }
+                if let Some(b) = scan::gun(&e.path) { guns.insert((b, folder(&e.path).into())); }
                 let size = if let Kind::Bin { plain, .. } = e.kind { plain as u64 } else { e.size };
                 x.files.push((n, e.path.clone(), size));
             }
@@ -528,8 +511,16 @@ pub fn redux_index(app: AppHandle, s: State<App>, id: String) -> Res<Index> {
             x.archives.push(name);
         };
         add(&mut x, String::new(), &top);
-        for e in top.inner() {
-            match Rpf::open(&file.join(&e.path)) { Ok(r) => add(&mut x, e.path.clone(), &r), Err(_) => x.locked += 1 }
+        // Архіви всередині архівів, скільки б рівнів не було.
+        let mut todo = vec![(String::new(), top)];
+        while let Some((at, r)) = todo.pop() {
+            for e in r.entries().iter().filter(|e| e.path.to_lowercase().ends_with(".rpf") && matches!(e.kind, Kind::Bin { .. })) {
+                let path = if at.is_empty() { e.path.clone() } else { format!("{at}/{}", e.path) };
+                match Rpf::open(&inner(&file, &path)) {
+                    Ok(i) => { add(&mut x, path.clone(), &i); if path.to_lowercase().matches(".rpf").count() < 5 { todo.push((path, i)) } }
+                    Err(e) => x.locked.push(Locked { path, why: format!("{e:#}") }),
+                }
+            }
         }
         Ok(x)
     })())
@@ -542,7 +533,14 @@ pub fn redux_textures(app: AppHandle, s: State<App>, id: String, archive: String
     say((|| {
         let _g = s.op.lock().unwrap();
         let r = open(&inner(&place(&app, &s, &id)?, &archive))?;
-        let y = Ytd::parse(&r.read(r.find(&entry)?)?)?;
+        let b = r.read(r.find(&entry)?)?;
+        let y = match ext(Path::new(&entry)).as_str() {
+            x @ ("png" | "jpg" | "jpeg") => {
+                let (name, (width, height)) = (leaf(&entry).to_string(), image::load_from_memory(&b).map(|i| (i.width(), i.height())).unwrap_or_default());
+                return Ok(vec![Tex { name, width, height, image: format!("data:image/{};base64,{}", if x == "png" { "png" } else { "jpeg" }, base64::engine::general_purpose::STANDARD.encode(b)) }]);
+            }
+            _ => Ytd::parse(&b)?,
+        };
         y.textures.iter().map(|t| {
             // Для перегляду досить mip не більшого за 512.
             let m = (0..t.mips.max(1)).find(|m| (t.width.max(t.height) >> m) <= 512).unwrap_or(t.mips.max(1) - 1);
@@ -699,3 +697,14 @@ pub fn redux_project(app: AppHandle, s: State<App>, id: String, archive: String,
 }
 /// Чи зробив цю зміну мод.
 pub fn by_mod(label: &str) -> bool { label.starts_with(MARK) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn places() {
+        let all: Vec<String> = ["update/update.rpf", "update/x64/dlcpacks/patchday8ng/dlc.rpf", "update/x64/dlcpacks/patchday12ng/dlc.rpf", "update/x64/dlcpacks/mpapartment/dlc.rpf"].map(String::from).into();
+        for (p, want) in [("x/update.rpf", 0), ("patchday8ng/dlc.rpf", 1), ("patchday12/dlc.rpf", 2), ("Patchday 8 guns.zip/dlc.rpf", 1), ("MpApartment/dlc.rpf", 3), ("pack.rar/patchday12ng/files/dlc.rpf", 2)] { assert_eq!(guess(&all, leaf(p), p), all[want], "{p}") }
+        assert_eq!(guess(&all, "dlc.rpf", "Downloads/dlc.rpf"), "");
+    }
+}

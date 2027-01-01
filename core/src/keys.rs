@@ -141,7 +141,14 @@ impl Keys {
     }
     /// Ключ залежить від назви та розміру архіву.
     pub(crate) fn ng(&self, b: &mut [u8], name: &str, len: u32) {
-        let k = (joaat(name).wrapping_add(len).wrapping_add(101 - 40) % 101) as usize * (KEY / 4);
+        self.ng_with(b, Self::ng_index(name, len))
+    }
+    pub(crate) fn ng_index(name: &str, len: u32) -> usize {
+        (joaat(name).wrapping_add(len).wrapping_add(101 - 40) % 101) as usize
+    }
+    /// Те саме з відомим номером ключа (0..101).
+    pub(crate) fn ng_with(&self, b: &mut [u8], index: usize) {
+        let k = index * (KEY / 4);
         let key = &self.ng[k..k + KEY / 4];
         for x in b.chunks_exact_mut(16) {
             for r in 0..17 {
