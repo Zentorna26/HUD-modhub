@@ -639,6 +639,8 @@ pub fn pack_save(app: AppHandle, s: State<App>, id: Option<String>, info: pack::
     say(info.check())?;
     let same = s.config.lock().unwrap().packs.iter().any(|p| p.info.name == info.name && Some(&p.id) != id.as_ref());
     if same { return Err(format!("пак «{}» уже є. Оберіть іншу назву", info.name)) }
+    // Нік потрібен уже зараз: з ним скіни проєктів ляжуть у бібліотеку.
+    say(s.edit(|c| { c.author = Some(info.author.clone()); Ok(()) }))?;
     let mut all = mods;
     for p in &projects {
         project_mod(app.clone(), app.state(), p.clone())?;
@@ -651,7 +653,6 @@ pub fn pack_save(app: AppHandle, s: State<App>, id: Option<String>, info: pack::
         all.retain(|i| have.contains(i) && seen.insert(i.clone()));
         ensure!(!all.is_empty(), "виберіть хоча б один скін");
         s.edit(|c| {
-            c.author = Some(info.author.clone());
             let p = Own { id: id.clone().unwrap_or_else(|| format!("{:x}", crate::now())), info, mods: all };
             match c.packs.iter_mut().find(|x| x.id == p.id) { Some(x) => *x = p.clone(), None => { ensure!(id.is_none(), "пак не знайдено"); c.packs.push(p.clone()) } }
             Ok(p)
