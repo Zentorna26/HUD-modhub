@@ -85,6 +85,29 @@ impl Bases {
         Ok(())
     }
 }
+/// Якщо в архіві вже нема нічого від HUD+, повертає його байт у байт: старі зміни не займають місця на диску.
+/// `mine`: які записи журналу можна прибрати.
+pub fn tidy(file: &Path, mine: impl Fn(&str) -> bool) -> Result<bool> {
+    let j = Journal::new(file);
+    if !j.only(mine)? { return Ok(false) }
+    let d = j.dir().join("base");
+    if fs::read_dir(&d)?.any(|e| e.is_ok_and(|e| is(&e.path(), "prev"))) { return Ok(false) }
+    // Кожен файл, який HUD+ міняв, має збігатися зі своїм оригіналом.
+    let left = |r: &Rpf, p: &Path| -> Result<usize> {
+        let b = Bases::new(r, p);
+        let mut n = 0;
+        for e in r.entries().iter().filter(|e| b.tracked(&e.path)) { if r.read(e)? != fs::read(b.file(&e.path, "ytd"))? { return Ok(usize::MAX) } n += 1 }
+        Ok(n)
+    };
+    let top = Rpf::open(file)?;
+    let mut n = left(&top, file)?;
+    for e in top.inner() { let p = file.join(&e.path); if let Ok(r) = Rpf::open(&p) { n = n.saturating_add(left(&r, &p)?) } }
+    // Незнайдений запис означає, що архів уже не той: не чіпаємо.
+    if n != fs::read_dir(&d)?.filter(|e| e.as_ref().is_ok_and(|e| is(&e.path(), "json"))).count() { return Ok(false) }
+    drop(top);
+    j.wipe()?;
+    Ok(true)
+}
 /// Повертає основи, які змінив запис журналу `id`.
 pub fn undo(file: &Path, id: u32) -> Result<()> {
     let Ok(d) = fs::read_dir(Journal::new(file).dir().join("base")) else { return Ok(()) };

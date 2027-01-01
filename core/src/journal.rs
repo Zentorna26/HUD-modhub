@@ -88,6 +88,10 @@ impl Journal {
     }
     /// Повертає архів до цілого стану, якщо попередню операцію перервало.
     pub fn recover(&self) -> Result<bool> {
+        if self.marker().is_file() {
+            self.wipe()?;
+            return Ok(true);
+        }
         match self.records()?.last() {
             Some(r) if !r.done => {
                 self.undo(r)?;
@@ -107,7 +111,14 @@ impl Journal {
         let mut f = OpenOptions::new().read(true).write(true).open(&self.archive).context("архів зайнятий або недоступний для запису. Закрийте гру та OpenIV")?;
         let old_len = f.metadata()?.len();
         let new_len = patches.iter().map(|p| p.offset + p.data.len() as u64).max().unwrap().max(old_len);
-        let id = self.records()?.last().map_or(1, |r| r.id + 1);
+        let all = self.records()?;
+        let id = all.last().map_or(1, |r| r.id + 1);
+        // Між нашими записами архів міняла інша програма: повертати його цілком уже не можна.
+        match all.last() {
+            Some(l) if self.foreign(l)? => fs::write(self.dir.join("foreign"), b"")?,
+            None => { let _ = fs::remove_file(self.dir.join("foreign")); }
+            _ => (),
+        }
         let (mut undo, mut bak) = (vec![], File::create(self.bin(id))?);
         for p in patches {
             let end = (p.offset + p.data.len() as u64).min(old_len);
@@ -152,7 +163,8 @@ impl Journal {
         let mut f = OpenOptions::new().read(true).write(true).open(&self.archive).context("архів зайнятий. Закрийте гру та OpenIV")?;
         let len = f.metadata()?.len();
         if r.done {
-            ensure!(len == r.new_len, "архів змінила інша програма (наприклад, оновилася гра), тому старий бекап застосовувати не можна");
+            // Повний відкат могло перервати вже після повернення довжини: тоді його можна повторити.
+            ensure!(len == r.new_len || len == r.old_len && self.marker().is_file(), "архів змінила інша програма (наприклад, оновилася гра), тому старий бекап застосовувати не можна");
         }
         let mut bak = File::open(self.bin(r.id))?;
         let mut parts = vec![];
@@ -170,6 +182,41 @@ impl Journal {
         fs::remove_file(self.json(r.id))?;
         fs::remove_file(self.bin(r.id))?;
         Ok(())
+    }
+    fn marker(&self) -> PathBuf {
+        self.dir.join("wiping")
+    }
+    /// Повертає архів байт у байт і прибирає всі сліди HUD+. Перерване довершує `recover`.
+    pub fn wipe(&self) -> Result<()> {
+        let mut going = self.marker().is_file();
+        fs::create_dir_all(&self.dir)?;
+        File::create(self.marker())?.sync_all()?;
+        while let Some(r) = self.records()?.last() {
+            if let Err(e) = self.undo(r) {
+                // Після першого повернутого запису зупинятися не можна: довершимо наступного разу.
+                // Інша довжина означає, що архів уже не той, і чіпати його не слід.
+                let len = fs::metadata(&self.archive)?.len();
+                if !going || len != r.new_len && len != r.old_len {
+                    let _ = fs::remove_file(self.marker());
+                }
+                return Err(e);
+            }
+            going = true;
+        }
+        let _ = fs::remove_dir_all(self.dir.join("base"));
+        fs::remove_file(self.marker())?;
+        let _ = fs::remove_dir(&self.dir);
+        Ok(())
+    }
+    /// Чи міняли архів після останнього запису HUD+.
+    fn foreign(&self, last: &Record) -> Result<bool> {
+        let t = |p: &Path| -> Result<std::time::SystemTime> { Ok(fs::metadata(p)?.modified()?) };
+        Ok(fs::metadata(&self.archive)?.len() != last.new_len || t(&self.archive)? > t(&self.json(last.id))? + std::time::Duration::from_secs(2))
+    }
+    /// Чи всі зміни в журналі підходять під `f` і після них архіву ніхто не чіпав.
+    pub fn only(&self, f: impl Fn(&str) -> bool) -> Result<bool> {
+        let v = self.records()?;
+        Ok(match v.last() { Some(l) => v.iter().all(|r| r.done && f(&r.label)) && !self.foreign(l)? && !self.dir.join("foreign").exists(), None => false })
     }
     pub fn rollback_last(&self) -> Result<Option<String>> {
         match self.records()?.last() {

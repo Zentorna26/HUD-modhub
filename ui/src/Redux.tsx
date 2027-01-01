@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { api, fileName, mb, role, weaponName, type Change, type Gun, type Index, type Redux, type Tex, type Needs } from './api';
 import { ManyButton, Picked, type useInstall } from './Mods';
 import { boneOf, bySection, fullName, isPart, usersOf } from './parts';
+import { BatchDialog, batchesOf, type Batch } from './Batch';
 import type { Builds } from './Build';
 import { kindOf, KINDS, mapTile, type Kind } from './kinds';
 import { Preview, type Shoot } from './Preview';
@@ -19,7 +20,10 @@ const PROBLEM: Record<Exclude<Redux['problem'], ''>, string> = {
   missing: 'Файл не знайдено. Перевірте файли гри або додайте редукс ще раз.',
 };
 
-export function useReduxes(say: Say, page: string, go: (p: string) => void, mod: (path: string) => void, moved: () => void) {
+export function useReduxes(say: Say, page: string, go: (p: string) => void, mod: (path: string) => void, moved: () => void, running: boolean) {
+  const [all, setAll] = useState<{ b: Batch; skipped: string[] } | null>(null);
+  const [placed, setPlaced] = useState<string[]>([]);
+  const [undo, setUndo] = useState<Batch | null>(null);
   const [list, setList] = useState<Redux[]>([]);
   const [busy, setBusy] = useState('');
   const [pct, setPct] = useState(0);
@@ -27,7 +31,7 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
   const [drop, setDrop] = useState<Redux | null>(null);
   const [made, setMade] = useState<{ path: string; name: string } | null>(null);
   const [hover, setHover] = useState(false);
-  const load = useCallback(() => api.reduxes().then(setList).catch((e) => say(String(e), true)), [say]);
+  const load = useCallback(() => Promise.all([api.reduxes().then(setList), api.batches().then(setPlaced)]).catch((e) => say(String(e), true)), [say]);
   useEffect(() => { if (page.startsWith('redux')) void load(); }, [page, load]);
   useEffect(() => { const off = listen<number>('redux-progress', (e) => setPct(e.payload)); return () => { void off.then((f) => f()); }; }, []);
   const act = async (id: string, go: () => Promise<string>) => { setBusy(id); setPct(0); try { const m = await go(); if (m) say(m); } catch (e) { say(String(e), true); } setBusy(''); await load(); };
@@ -43,7 +47,10 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
     setBusy('');
     await load();
     if (err) say(err, true); else say(`Додано: ${ids.length}${skipped.length ? `. Пропущено: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''}` : ''}`);
-    if (!err && ids.length === 1) go('redux:' + ids[0]);
+    if (err) return;
+    if (ids.length === 1) go('redux:' + ids[0]);
+    const mine = (await api.reduxes().catch(() => [])).filter((r) => ids.includes(r.id) && r.place !== 'live');
+    if (mine.length) setAll({ b: batchesOf(mine)[0], skipped });
   };
   const pickDir = async () => { const f = await open({ directory: true }); if (f) setMade({ path: f, name: '' }); };
   const pick = async () => { const f = await open({ multiple: true, filters: [{ name: 'Редукс або ган-пак', extensions: ['rpf', 'zip', 'rar', '7z', 'oiv', 'ytd', 'ydr'] }] }); if (f?.length === 1) setMade({ path: f[0], name: '' }); else if (f?.length) await bring(f); };
@@ -66,8 +73,11 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
     });
     return () => { void off.then((f) => f()); };
   }, [go]);
+  const undoAll = (b: Batch) => act(b.key, async () => { setUndo(null); await api.undoAll(b.key); moved(); return `${b.name}: відкочено, файли гри повернуто`; });
   const dialog = (
     <>
+      {all && <BatchDialog b={all.b} skipped={all.skipped} running={running} say={say} onClose={() => setAll(null)} done={() => setAll(null)} moved={async () => { await load(); moved(); }} />}
+      {undo && <Modal title={`Відкотити ${undo.name}?`} onClose={() => setUndo(null)}><p>HUD+ прибере з гри все, що поставили разом із цього редуксу, і поверне попередні файли. Сам редукс залишиться тут, його можна буде поставити знову.</p><p className="text-on-surface-variant">Якщо ви змінювали в цих скінах силу світіння, вона скинеться.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(null)}>Скасувати</button><button className="btn-1" onClick={() => void undoAll(undo)}>Відкотити</button></div></Modal>}
       {made && <Modal title="Додати редукс або ган-пак" onClose={() => setMade(null)}>
         <p className="mono break-all">{made.path}</p>
         <label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва<input autoFocus className="field" maxLength={60} placeholder={fileName(made.path)} value={made.name} onChange={(e) => setMade({ ...made, name: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') add(); }} /></label>
@@ -85,7 +95,7 @@ export function useReduxes(say: Say, page: string, go: (p: string) => void, mod:
       </Modal>}
     </>
   );
-  return { list, hover, busy, pct, load, install, uninstall, pick, pickDir, drop: setDrop, dialog, target: (r: Redux, t: string) => act(r.id, async () => { await api.reduxTarget(r.id, t); return ''; }) };
+  return { placed, every: (b: Batch) => setAll({ b, skipped: [] }), undoAll: setUndo, list, hover, busy, pct, load, install, uninstall, pick, pickDir, drop: setDrop, dialog, target: (r: Redux, t: string) => act(r.id, async () => { await api.reduxTarget(r.id, t); return ''; }) };
 }
 type Red = ReturnType<typeof useReduxes>;
 
@@ -97,6 +107,13 @@ function Actions({ r, red, running }: { r: Redux; red: Red; running: boolean }) 
   if (r.place === 'game') return <button className="btn-2" disabled={lock} title={tip} onClick={() => void red.uninstall(r)}><Icon n="history" />Прибрати з гри</button>;
   return r.options.length ? <button className="btn-1 !text-label-sm" disabled={lock || !r.target} title={r.target ? tip : 'Спершу оберіть файл гри'} onClick={() => void red.install(r)}><Icon n="download" />Встановити весь файл</button> : null;
 }
+/** Поставити чи прибрати все, що додали разом. */
+function All({ b, red, running }: { b: Batch; red: Red; running: boolean }) {
+  if (red.busy === b.key) return <button className="btn-1 !text-label-sm" disabled>Зачекайте…</button>;
+  if (b.list.every((r) => r.place === 'live' || r.problem)) return null;
+  if (red.placed.includes(b.key)) return <button className="btn-2" disabled={running || !!red.busy} title={running ? 'Спершу закрийте гру та OpenIV' : undefined} onClick={() => red.undoAll(b)}><Icon n="history" />Відкотити цей редукс</button>;
+  return <button className="btn-1 !text-label-sm" disabled={!!red.busy} onClick={() => red.every(b)}><Icon n="download" />Поставити все одразу</button>;
+}
 function Target({ r, red }: { r: Redux; red: Red }) {
   if (r.place !== 'library' || r.options.length < 2) return <span className="mono break-all">{r.target || 'Скіни звідси ставляться в гру окремо'}</span>;
   return <select aria-label="Який файл гри замінити" className="field !py-1.5 font-mono !text-mono-sm" value={r.target} onChange={(e) => void red.target(r, e.target.value)}><option value="" disabled>Який файл гри замінити?</option>{r.options.map((o) => <option key={o}>{o}</option>)}</select>;
@@ -105,17 +122,23 @@ function Target({ r, red }: { r: Redux; red: Red }) {
 export function ReduxList({ red, running, open: go }: { red: Red; running: boolean; open: (id: string) => void }) {
   const adding = red.busy === 'new';
   const add = <div className="flex flex-wrap justify-center gap-gutter-sm"><button className="btn-2" disabled={!!red.busy} onClick={() => void red.pickDir()}><Icon n="folder" />Додати папку</button><button className="btn-1" disabled={!!red.busy} onClick={() => void red.pick()}><Icon n="add" />{adding ? (red.pct ? `Копіюємо ${red.pct}%` : 'Розбираємо…') : 'Додати файли'}</button></div>;
-  return (
-    <main className="flex flex-col gap-gutter-lg">
-      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="REDUX" note={`ФАЙЛІВ: ${red.list.length}`} title="Редукси та ган-паки" text="Перетягніть у вікно папку, архів або файли. HUD+ усе розбере й покаже кожен скін." />{!!red.list.length && add}</section>
-      {adding && <div role="progressbar" aria-valuenow={red.pct} aria-valuemin={0} aria-valuemax={100} className="w-full h-1.5 rounded-full bg-outline-variant overflow-hidden"><div className="h-full bg-primary transition-[width]" style={{ width: `${red.pct}%` }} /></div>}
-      {red.list.length ? <section className="grid md:grid-cols-2 gap-gutter-lg">{red.list.map((r) => (
+  const card = (r: Redux, solo: boolean) => (
         <article key={r.id} {...(red.busy || r.problem === 'covered' || r.problem === 'missing' ? {} : wholeCard(() => go(r.id)))} className={`card flex flex-col justify-between gap-gutter-md p-gutter-lg cursor-pointer hover:border-primary/50 transition-colors ${r.place === 'game' ? '!border-primary/50 glow' : ''}`}>
           <div className="flex flex-col gap-gutter-sm"><div className="flex items-start justify-between gap-gutter-md"><h2 className="font-headline text-headline-md break-words min-w-0">{r.name}</h2><span className={`shrink-0 px-gutter-sm py-gutter-xs rounded-full border font-mono text-mono-sm ${r.place === 'library' ? 'border-outline-variant text-on-surface-variant' : 'bg-primary-container border-primary/40 text-on-primary-container'}`}>{PLACE[r.place]}</span></div>
             <span className="mono">{r.file} · {mb(r.size)} · змін: {r.changes}</span><Target r={r} red={red} />
             {r.problem && <p className="text-warning text-body-sm">{PROBLEM[r.problem]}</p>}</div>
-          <footer className="flex items-center justify-between gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><button className="btn-2 !px-2" disabled={!!red.busy} aria-label={`Прибрати ${r.name}`} onClick={() => red.drop(r)}><Icon n="delete" /></button><span className="flex flex-wrap justify-end gap-gutter-sm"><Actions r={r} red={red} running={running} /><button className="btn-2" disabled={!!red.busy || r.problem === 'covered' || r.problem === 'missing'} onClick={() => go(r.id)}><Icon n="folder" />Відкрити</button></span></footer>
-        </article>))}</section>
+          <footer className="flex items-center justify-between gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><button className="btn-2 !px-2" disabled={!!red.busy} aria-label={`Прибрати ${r.name}`} onClick={() => red.drop(r)}><Icon n="delete" /></button><span className="flex flex-wrap justify-end gap-gutter-sm">{solo && (red.placed.includes(r.batch) || r.place === 'library') ? <All b={{ key: r.batch, name: r.set, list: [r] }} red={red} running={running} /> : <Actions r={r} red={red} running={running} />}<button className="btn-2" disabled={!!red.busy || r.problem === 'covered' || r.problem === 'missing'} onClick={() => go(r.id)}><Icon n="folder" />Відкрити</button></span></footer>
+        </article>);
+  return (
+    <main className="flex flex-col gap-gutter-lg">
+      <section className="flex flex-wrap items-end justify-between gap-gutter-lg"><Head over="REDUX" note={`ФАЙЛІВ: ${red.list.length}`} title="Редукси та ган-паки" text="Перетягніть у вікно папку, архів або файли. HUD+ усе розбере й покаже кожен скін." />{!!red.list.length && add}</section>
+      {adding && <div role="progressbar" aria-valuenow={red.pct} aria-valuemin={0} aria-valuemax={100} className="w-full h-1.5 rounded-full bg-outline-variant overflow-hidden"><div className="h-full bg-primary transition-[width]" style={{ width: `${red.pct}%` }} /></div>}
+      {red.list.length ? <>{batchesOf(red.list).filter((b) => b.list.length > 1).map((b) => (
+        <section key={b.key} aria-label={`Набір ${b.name}`} className="flex flex-col gap-gutter-md rounded-xl border border-outline-variant/60 p-gutter-md">
+          <header className="flex flex-wrap items-center justify-between gap-gutter-md px-gutter-sm"><div className="min-w-0"><h2 className="font-headline text-headline-md break-words">{b.name}</h2><span className="mono">Додано разом: {b.list.length}</span></div><All b={b} red={red} running={running} /></header>
+          <div className="grid md:grid-cols-2 gap-gutter-md">{b.list.map((r) => card(r, false))}</div>
+        </section>))}
+        <section className="grid md:grid-cols-2 gap-gutter-lg empty:hidden">{batchesOf(red.list).filter((b) => b.list.length === 1).map((b) => card(b.list[0], true))}</section></>
         : <section className="card relative flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Ticks /><Icon n="layers" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Перетягніть сюди редукс або ган-пак</h2><p className="text-on-surface-variant max-w-lg text-balance">Підійде папка на кшталт patchday8ng, .rpf, ZIP, RAR, 7z або окремі .ytd. Якщо редукс уже стоїть у грі, виберіть update.rpf у її папці: копіювати його не доведеться.</p>{add}</section>}
       {running && !!red.list.length && <p className="text-warning">Гра або OpenIV запущені. Щоб ставити й прибирати редукси, закрийте їх.</p>}
     </main>

@@ -55,7 +55,7 @@ function App() {
   // Відкат у проєкті міг вимкнути моди.
   useEffect(() => { if (page === 'mods' || page === 'projects' || page.startsWith('build:')) api.mods().then(setMods).catch(() => {}); }, [page]);
   const inst = useInstall(say, refresh, running);
-  const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); });
+  const red = useReduxes(say, page, setPage, (f) => void (/\.hudpack$/i.test(f) ? inst.bundle(f).then(() => setPage('mods')) : inst.run({ path: f })), () => { reload(); refresh(); }, running);
   const col = useBuilds(config?.builds ?? [], () => { reload(); refresh(); }, say);
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {

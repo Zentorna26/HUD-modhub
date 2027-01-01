@@ -303,6 +303,7 @@ fn change(app: &AppHandle, s: &App, id: &str, f: impl FnOnce(&mut Vec<Installed>
         let now = if on { c.mods[i].clone() } else { m.clone() };
         let todo = if on { able(spread(app, &c, &now)?)?.0 } else { spread(app, &c, &now).unwrap_or_else(|_| named(&c, &now)).into_iter().filter(|(a, _)| now.manifest.places.is_empty() || Rpf::open(a).is_ok()).collect() };
         push(app, &c, &old, &todo, &m.manifest.name, || {})?;
+        if c.mods.len() < old.mods.len() { tidy(&todo) }
     }
     s.edit(|x| { x.mods = c.mods; Ok(()) })
 }
@@ -311,14 +312,19 @@ fn named(c: &Config, m: &Installed) -> Todo {
     reach(c, m).into_iter().map(|a| (a, m.manifest.files.keys().filter(|f| f.contains('/')).map(|f| File::from(PathBuf::from(f.rsplit('/').next().unwrap()))).collect())).collect()
 }
 #[derive(Deserialize)]
-pub struct Src { id: Option<String>, path: Option<PathBuf> }
+pub struct Src { pub id: Option<String>, pub path: Option<PathBuf> }
 #[derive(Serialize, Default)]
-pub struct Many { done: usize, /** «назва: причина» */ pub failed: Vec<String>, /** Моди, які тепер є в бібліотеці. */ ids: Vec<String>, /** Гра запущена: стільки дій чекає на вихід із неї. */ queued: usize }
+pub struct Many { pub done: usize, /** «назва: причина» */ pub failed: Vec<String>, /** Моди, які тепер є в бібліотеці. */ pub ids: Vec<String>, /** Гра запущена: стільки дій чекає на вихід із неї. */ queued: usize, /** Якийсь архів переписати не вдалося. */ #[serde(skip)] pub broken: bool }
 /// Переписує кожен зачеплений архів один раз. Повертає архіви, які змінити не вдалося: вони лишилися, як були.
 fn apply(app: &AppHandle, next: &Config, todo: &Todo, label: &str) -> Vec<(PathBuf, String)> {
     todo.iter().filter_map(|(a, f)| rebuild(app, next, a, f, label).err().map(|e| (a.clone(), format!("{e:#}")))).collect()
 }
 
+/// Після видалення модів повертає архіви, у яких більше нічого від HUD+ немає, байт у байт. Вміст при цьому не міняється, тож невдача не страшна.
+fn tidy(todo: &Todo) {
+    let files: BTreeSet<&Path> = todo.keys().filter_map(|a| a.ancestors().find(|p| p.is_file())).collect();
+    for f in files { let _ = layers::tidy(f, |l| l.starts_with(MARK)); }
+}
 /// Частина архівів не змінилася: моди, які на них розраховували, повертаємо в попередній стан і прибираємо з решти архівів.
 fn retreat(app: &AppHandle, old: &Config, next: &mut Config, bad: &[(PathBuf, String)], mine: impl Fn(&Installed) -> bool, state: impl Fn(&Installed) -> bool) -> Vec<(String, String)> {
     let (mut out, mut again) = (vec![], Todo::new());
@@ -382,6 +388,7 @@ pub fn mods_put(app: AppHandle, s: State<App>, items: Vec<Src>, on: bool) -> Res
             if let Err(e) = one() { out.failed.push(format!("{title}: {e:#}")) } else { out.done += 1 }
         }
         let bad = apply(&app, &next, &todo, &format!("встановлено скінів: {}", fresh.len()));
+        out.broken = !bad.is_empty();
         for (id, e) in retreat(&app, &cfg, &mut next, &bad, |m| fresh.contains(&m.manifest.id) && m.enabled, |_| false) { out.done -= 1; out.failed.push(format!("{id}: {e}")) }
         for k in 0..n { let _ = fs::remove_dir_all(cache(&app)?.join(format!("bundle-{k}"))); }
         out.ids = out_ids;
@@ -438,6 +445,7 @@ pub fn set_many(app: &AppHandle, s: &App, ids: &[String], action: &str) -> Resul
             next.mods.retain(|m| !gone.contains(&m.manifest.id));
             s.edit(|c| { c.mods = next.mods; Ok(()) })?;
             for i in gone { let _ = fs::remove_dir_all(home.join(i)); }
+            tidy(&todo);
         } else { s.edit(|c| { c.mods = next.mods; Ok(()) })? }
         out.done = mine.len().saturating_sub(out.failed.len());
         Ok(out)

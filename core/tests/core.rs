@@ -1,5 +1,5 @@
 //! Тести на штучних архівах, без файлів гри.
-use hudplus::{journal::Journal, keys::Keys, layers::{compose, forget, targets, Bases}, project, rpf::Rpf, ytd::Ytd};
+use hudplus::{journal::Journal, keys::Keys, layers::{compose, forget, targets, tidy, Bases}, project, rpf::Rpf, ytd::Ytd};
 use std::{fs, io::Write, path::{Path, PathBuf}};
 
 fn pad(v: &mut Vec<u8>) { while v.len() % 512 != 0 { v.push(0) } }
@@ -551,4 +551,53 @@ fn glow_strength() {
     assert!(glows(b"junk").is_err());
     // Вимкнене автором світіння вмикати нема чого.
     assert!(glows(&lamp(&[("gun", Some(0.0))])).unwrap().is_empty());
+}
+
+#[test]
+fn tidy_after_mods() {
+    let d = dir("tidy");
+    let f = d.join("dlc.rpf");
+    // Вкладений архів посередині: перший запис копіює його в кінець.
+    let start = rpf(&[("weapons.rpf", weapons()), ("setup2.xml", b"<x/>".to_vec())]);
+    let a = f.join("weapons.rpf");
+    let (red, blue) = (color(&d.join("a"), [248, 0, 0]), color(&d.join("b"), [0, 0, 248]));
+    let apply = |label: &str, layers: &[Vec<PathBuf>]| {
+        let r = Rpf::open(&a).unwrap();
+        let b = Bases::new(&r, &a);
+        let e = targets(&r, &red).unwrap().into_keys().collect();
+        let items = compose(&r, &b, &e, layers).unwrap();
+        r.replace(label, &items).unwrap();
+        for (n, x) in &items { b.wrote(n, x).unwrap() }
+    };
+    let j = Journal::new(&f);
+    let (mine, same) = (|l: &str| l.starts_with("m"), || fs::read(&f).unwrap() == start);
+    let fresh = || { let _ = fs::remove_dir_all(j.dir()); fs::write(&f, &start).unwrap() };
+    let touch = || { let t = std::time::SystemTime::now() + std::time::Duration::from_secs(60); fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap() };
+    fresh();
+    assert!(!tidy(&f, mine).unwrap());
+    apply("m1", &[red.clone()]);
+    apply("m2", &[red.clone(), blue.clone()]);
+    assert!(!tidy(&f, mine).unwrap(), "мод ще стоїть");
+    apply("m3", &[]);
+    assert!(!same());
+    assert!(!tidy(&f, |_| false).unwrap(), "чужі записи не чіпаємо");
+    assert!(tidy(&f, mine).unwrap() && same() && !j.dir().exists());
+    // Повний відкат перервало: наступне відкриття його довершує.
+    apply("m1", &[red.clone()]);
+    apply("m2", &[]);
+    fs::write(j.dir().join("wiping"), b"").unwrap();
+    j.rollback_last().unwrap();
+    Rpf::open_safe(&f).unwrap();
+    assert!(same() && !j.dir().exists());
+    // Після нас архів міняла інша програма.
+    apply("m1", &[red.clone()]);
+    apply("m2", &[]);
+    touch();
+    assert!(!tidy(&f, mine).unwrap());
+    // Або між нашими записами.
+    fresh();
+    apply("m1", &[red.clone()]);
+    touch();
+    apply("m2", &[]);
+    assert!(j.dir().join("foreign").exists() && !tidy(&f, mine).unwrap());
 }

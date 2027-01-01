@@ -32,6 +32,11 @@ pub struct Redux {
     names: String,
     #[serde(default)]
     exe: String,
+    /// Записи, які додали одним разом: їх можна поставити й прибрати однією кнопкою.
+    #[serde(default)]
+    pub batch: String,
+    #[serde(default)]
+    pub set: String,
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf> { Ok(app.path().app_local_data_dir()?.join("reduxes")) }
@@ -41,7 +46,7 @@ fn beside(p: &Path, x: &str) -> PathBuf {
     p.with_file_name(n)
 }
 /// Попередній файл гри на час, поки стоїть редукс.
-fn aside(t: &Path) -> PathBuf { beside(t, ".hudplus-original") }
+pub fn aside(t: &Path) -> PathBuf { beside(t, ".hudplus-original") }
 /// Якщо файл гри замінено редуксом, показує на збережений файл самої гри.
 pub fn unmasked(archive: &Path) -> PathBuf {
     let Some(f) = archive.ancestors().find(|p| p.is_file()) else { return archive.into() };
@@ -196,8 +201,8 @@ fn relayer(app: &AppHandle, c: &Config, file: &Path, on: bool) -> Result<()> {
 }
 
 #[derive(Serialize)]
-pub struct Row { id: String, name: String, file: String, target: String, place: Place, size: u64, changes: usize, options: Vec<String>, problem: &'static str }
-fn outer(c: &Config) -> Vec<String> {
+pub struct Row { id: String, name: String, file: String, target: String, place: Place, size: u64, changes: usize, options: Vec<String>, problem: &'static str, /** Ключ набору: усе, що додали разом. */ batch: String, set: String }
+pub fn outer(c: &Config) -> Vec<String> {
     let Some(g) = &c.game else { return vec![] };
     scan::files(g).iter().filter_map(|p| Some(p.strip_prefix(g).ok()?.to_string_lossy().replace('\\', "/"))).collect()
 }
@@ -233,6 +238,8 @@ pub fn reduxes(app: AppHandle, s: State<App>) -> Res<Vec<Row>> {
             changes: p.and_then(|p| Journal::new(&p).records().ok()).map_or(0, |v| v.len()),
             options: known.map_or_else(|| all.iter().filter(|t| leaf(t).eq_ignore_ascii_case(&r.file)).cloned().collect(), |k| vec![k]),
             problem: problem(&app, &c, r),
+            batch: if r.batch.is_empty() { r.id.clone() } else { r.batch.clone() },
+            set: if r.set.is_empty() { r.name.clone() } else { r.set.clone() },
         }
     }).collect())
 }
@@ -278,7 +285,7 @@ fn guess(all: &[String], file: &str, path: &str) -> String {
     String::new()
 }
 fn push(s: &App, id: &str, name: String, file: String, target: String, place: Place) -> Result<()> {
-    s.edit(|c| { c.reduxes.push(Redux { id: id.into(), name: short(&name), file, target, place, names: String::new(), exe: String::new() }); Ok(()) })
+    s.edit(|c| { c.reduxes.push(Redux { id: id.into(), name: short(&name), file, target, place, names: String::new(), exe: String::new(), batch: String::new(), set: String::new() }); Ok(()) })
 }
 
 /// Додає файли, папки та архіви. Кожен .rpf стає окремим записом, а розсипані файли збираються в один.
@@ -296,7 +303,10 @@ pub fn redux_add(app: AppHandle, s: State<App>, paths: Vec<PathBuf>, name: Strin
             let _ = s.edit(|c| { c.reduxes.retain(|r| !made.contains(&r.id)); Ok(()) });
             for id in &made { let _ = fs::remove_dir_all(base.join(id)); }
         }
-        r.map(|skipped| Added { ids: made, skipped })
+        let skipped = r?;
+        let set = if !name.trim().is_empty() { name.trim().to_string() } else if let [p] = &paths[..] { if p.is_dir() { p.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { crate::stem(p) } } else { "Набір файлів".into() };
+        s.edit(|c| { for r in c.reduxes.iter_mut().filter(|r| made.contains(&r.id)) { r.batch = made[0].clone(); r.set = if made.len() > 1 { short(&set) } else { String::new() }; } Ok(()) })?;
+        Ok(Added { ids: made, skipped })
     })())
 }
 fn add(app: &AppHandle, s: &App, paths: &[PathBuf], name: &str, base: &Path, stage: &Path, made: &mut Vec<String>) -> Result<Vec<String>> {
@@ -316,7 +326,7 @@ fn add(app: &AppHandle, s: &App, paths: &[PathBuf], name: &str, base: &Path, sta
     ensure!(x.rpfs.len() <= 60, "тут {} архівів .rpf. Виберіть папку самого пака, а не всієї гри", x.rpfs.len());
     let (rpfs, mut loose, mut skipped) = (x.rpfs, x.loose, x.skipped);
     // Без .rpf і зброї поруч картинки та тексти не потрібні: вони лише описують пак.
-    if !loose.iter().any(|i| ["ytd", "ydr", "ydd", "yft"].contains(&ext(Path::new(&i.name)).as_str())) && !rpfs.is_empty() { loose.clear() }
+    if !loose.iter().any(|i| ["ytd", "ydr", "ydd", "yft"].contains(&ext(Path::new(&i.name)).as_str())) && !rpfs.is_empty() { loose.retain(|i| crate::pack::visual("", &i.name)) }
     let title = if !name.is_empty() { name.to_string() } else if one {
         let n = crate::stem(&paths[0]);
         let dir = paths[0].parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
@@ -406,6 +416,12 @@ pub fn redux_target(s: State<App>, id: String, target: String) -> Res<()> {
 }
 pub fn get(c: &Config, id: &str) -> Result<Redux> { c.reduxes.iter().find(|r| r.id == id).cloned().context("редукс не знайдено") }
 
+/// Доповнення, які є у файлі гри `t`, але яких немає в редуксі.
+pub fn lacks(new: &Rpf, t: &Path) -> Vec<String> {
+    let dlc = |x: &Rpf| -> BTreeSet<String> { x.entries().iter().filter_map(|e| Some(e.path.to_lowercase().strip_prefix("dlc_patch/")?.split('/').next()?.to_string())).collect() };
+    let have = dlc(new);
+    Rpf::open(t).map(|x| dlc(&x)).unwrap_or_default().into_iter().filter(|d| !have.contains(d)).collect()
+}
 /// Повертає папки доповнень, яких у редуксі бракує. Порожній список означає, що встановлено.
 #[tauri::command(async)]
 pub fn redux_install(app: AppHandle, s: State<App>, id: String, force: bool) -> Res<Vec<String>> {
@@ -424,9 +440,7 @@ pub fn redux_install(app: AppHandle, s: State<App>, id: String, force: bool) -> 
             if let (Some(a), Some(b)) = (dlc_name(&new), was) { ensure!(a == b, "цей файл зроблено для {a}, а вибрано місце {b}. Така заміна зламала б гру") }
         }
         if !force {
-            let dlc = |x: &Rpf| -> BTreeSet<String> { x.entries().iter().filter_map(|e| Some(e.path.to_lowercase().strip_prefix("dlc_patch/")?.split('/').next()?.to_string())).collect() };
-            let have = dlc(&new);
-            let lack: Vec<String> = Rpf::open(&t).map(|x| dlc(&x)).unwrap_or_default().into_iter().filter(|d| !have.contains(d)).collect();
+            let lack = lacks(&new, &t);
             if !lack.is_empty() { return Ok(lack) }
         }
         if let Some(x) = c.reduxes.iter().find(|x| x.place == Place::Game && x.target == r.target) { out(&app, &s, &x.id.clone())? }
@@ -507,9 +521,9 @@ pub fn redux_remove(app: AppHandle, s: State<App>, id: String) -> Res<()> {
 
 fn folder(p: &str) -> &str { p.rsplit_once('/').map_or("", |x| x.0) }
 #[derive(Serialize)]
-pub struct Gun { name: String, archive: usize, /** Папка всередині архіву: у паках так розділяють варіанти. */ dir: String, files: Vec<String>, model: bool }
+pub struct Gun { pub name: String, pub archive: usize, /** Папка всередині архіву: у паках так розділяють варіанти. */ pub dir: String, files: Vec<String>, model: bool }
 #[derive(Serialize)]
-pub struct Index { archives: Vec<String>, /** архів, шлях, розмір */ files: Vec<(usize, String, u64)>, weapons: Vec<Gun>, locked: Vec<Locked> }
+pub struct Index { pub archives: Vec<String>, /** архів, шлях, розмір */ pub files: Vec<(usize, String, u64)>, pub weapons: Vec<Gun>, locked: Vec<Locked> }
 /// Вкладений архів, який не вдалося прочитати, і чому.
 #[derive(Serialize)]
 pub struct Locked { path: String, why: String }

@@ -56,7 +56,7 @@ impl<'a> Intake<'a> {
         Ok(Self { dir, rpfs: vec![], loose: vec![], skipped: vec![], step, next: 0 })
     }
     pub fn has_game_files(&self) -> bool {
-        !self.rpfs.is_empty() || self.loose.iter().any(|i| !EXTRA.contains(&ext(Path::new(&i.name)).as_str()))
+        !self.rpfs.is_empty() || self.loose.iter().any(|i| !EXTRA.contains(&ext(Path::new(&i.name)).as_str()) || crate::pack::visual("", &i.name))
     }
     /// `strict`: нечитабельний файл є помилкою, інакше лише потрапляє до пропущених.
     pub fn take(&mut self, p: &Path, name: &str, own: bool, depth: u32, strict: bool) -> Result<()> {
