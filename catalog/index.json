@@ -1,6 +1,26 @@
 [
  {
   "format": 1,
+  "id": "carbon-pulse-carbine-rifle",
+  "name": "Carbon Pulse",
+  "author": "HUD+",
+  "version": "1.0.0",
+  "category": "gunpack",
+  "description": "Графітовий Carbine Rifle з бірюзовими сотами, смугами та шевронами на магазині.",
+  "weapon": "w_ar_carbinerifle",
+  "archive": "update/x64/dlcpacks/patchday8ng/dlc.rpf/x64/models/cdimages/weapons.rpf",
+  "files": {
+   "cover.jpg": "6606d5d877fe425101c9698fb8f46b88cc8fc771ada7127e6e1e335bde3fa049",
+   "textures/w_ar_carbinerifle.png": "12c6e4c6463c606affafebd8ca27d004fe53c11f1aca20054e5c5d0e4fbcbdb2",
+   "textures/w_ar_carbinerifle_dpal.png": "4e1c551f7dc88138a948186ea82b2a3e5838f786603ed2dad5763a4a2cbda696",
+   "textures/w_ar_carbinerifle_mag2.png": "7209cffe06ea2d606b6edeccce2c9188460766255c5c4e80ae37112a2d466549"
+  },
+  "file": "carbon-pulse-1.0.0.hudmod",
+  "sha256": "5673ba4be376e1c222015eee5c9921aa89cabc292ef4ebc912e1af61da5729de",
+  "size": 5769096
+ },
+ {
+  "format": 1,
   "id": "winter-solstice-special-carbine",
   "name": "Winter Solstice",
   "author": "HUD+",
