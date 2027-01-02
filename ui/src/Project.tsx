@@ -3,11 +3,14 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileName, mb, role, shortPath, modOf, type Mod, type Project, type Standard, type Status, type View } from './api';
 import { GlowPanel, useGlow } from './Glow';
+import { Others } from './Others';
 import { Pack } from './Pack';
 import { Preview, type Shoot } from './Preview';
 import { Rename, Head, Icon, Modal, Switch, Ticks, type Back } from './ui';
 
 const LABEL: Record<Status['phase'], string> = { idle: 'Стежимо', waiting: 'Чекає на гру', working: 'Вставляємо', applied: 'У грі', error: 'Помилка', paused: 'Вимкнено' };
+const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
+export const statusOf = (all: Record<string, Status>, p: Project): Status => all[p.id] ?? (p.auto ? IDLE : { phase: 'paused', text: 'Скін вимкнено', lines: [] });
 const TONE: Record<Status['phase'], string> = {
   idle: 'bg-primary-container border-primary/40 text-on-primary-container', working: 'bg-primary-container border-primary/40 text-on-primary-container', applied: 'bg-primary-container border-primary/40 text-on-primary-container',
   waiting: 'bg-warning/10 border-warning/50 text-warning', error: 'bg-error/10 border-error/50 text-error', paused: 'bg-surface-container-high border-outline-variant text-on-surface-variant',
@@ -24,7 +27,8 @@ export async function flip(p: Project, on: boolean) {
   return r.stuck ? 'Вимкнено, але ці самі файли стояли в грі ще до HUD+, тому вигляд не зміниться' : r.left.length ? `Скін вимкнено. На цій зброї лишилося: ${r.left.join(', ')}` : 'Скін прибрано з гри';
 }
 
-export function ProjectScreen({ p, mods, toMods, status, author, running, reload, say, back }: { back: Back; /** Мод, уже зібраний із цього проєкту. */ mods: Mod[]; toMods: (p: Project) => Promise<void>; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
+/** `inside`: редактор скіна всередині власного редуксу. Перемикач і назва там уже є в рядку. */
+export function ProjectScreen({ p, mods, projects, toMods, status, author, running, reload, say, back, inside }: { inside?: () => void; back?: Back; projects: Project[]; /** Мод, уже зібраний із цього проєкту. */ mods: Mod[]; toMods: (p: Project) => Promise<void>; p: Project; author: string; status: Status; running: boolean; reload: () => void; say: (m: string, bad?: boolean) => void }) {
   const [view, setView] = useState<View | null>(null);
   const [rev, setRev] = useState(0);
   const [std, setStd] = useState<Standard | null>(null);
@@ -45,7 +49,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
   const glow = useGlow('project', p.id, true, rev);
   const [undo, setUndo] = useState(false);
   const fail = useCallback((e: unknown) => say(String(e), true), [say]);
-  const refresh = useCallback(() => { api.view(p.id).then(setView).catch(fail); setRev((r) => r + 1); }, [p.id, fail]);
+  const refresh = useCallback(() => { api.view(p.id).then(setView).catch(fail); setRev((r) => r + 1); reload(); }, [p.id, fail, reload]);
 
   useEffect(() => { let live = true; api.standard(p.id).then((v) => live && setStd(v)).catch((e) => live && setNoStd(String(e))); return () => { live = false; }; }, [p.id]);
   useEffect(refresh, [refresh, status.phase, status.text, status.lines.join()]);
@@ -98,10 +102,11 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
     ['Заміна в .rpf', done ? 'Бекап збережено' : status.phase === 'waiting' ? 'Після закриття гри' : 'З бекапом', done],
   ] as const;
 
+  const Box = inside ? 'div' : 'main';
   return (
-    <main className="flex flex-col gap-gutter-lg">
-      <section className="grid lg:grid-cols-12 gap-gutter-lg items-stretch">
-        <div className="lg:col-span-5"><Head back={back} title={p.name} text="Перетягніть сюди свою текстуру, .ytd, .ydr або ZIP. Решту зробить HUD+." /><button className="btn-2 mt-gutter-sm" onClick={() => setNaming(true)}>Перейменувати</button></div>
+    <Box className={`flex flex-col ${inside ? 'gap-gutter-md' : 'gap-gutter-lg'}`}>
+      {!inside && <section className="grid lg:grid-cols-12 gap-gutter-lg items-stretch">
+        <div className="lg:col-span-5"><Head back={back!} title={p.name} text="Перетягніть сюди свою текстуру, .ytd, .ydr або ZIP. Решту зробить HUD+." /><button className="btn-2 mt-gutter-sm" onClick={() => setNaming(true)}>Перейменувати</button></div>
         <article aria-live="polite" className="card relative lg:col-span-7 flex flex-col justify-between gap-gutter-md p-gutter-lg">
           <Ticks />
           <header className="flex items-start justify-between gap-gutter-md">
@@ -113,19 +118,20 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
             {steps.map(([t, n, on], i) => <li key={t} className="flex flex-col gap-gutter-xs"><span className={`h-1 rounded-full mb-gutter-xs ${on ? 'bg-primary' : status.phase === 'waiting' && i === 2 ? 'bg-warning' : 'bg-outline-variant'}`} /><span className="font-label text-label-sm">{t}</span><span className="mono">{n}</span></li>)}
           </ol>
         </article>
-      </section>
+      </section>}
 
-      <section className="card flex flex-wrap items-center justify-between gap-gutter-md p-gutter-md">
+      <section className={`flex flex-wrap items-center justify-between gap-gutter-md ${inside ? '' : 'card p-gutter-md'}`}>
         <div className="flex flex-wrap gap-x-gutter-lg gap-y-gutter-sm">
-          <Switch on={p.auto} set={(v) => void turn(v)} disabled={turning} label="Скін у грі"><span><span className="block font-label text-label-lg">Скін у грі: {turning ? 'змінюємо…' : p.wait ? (p.auto ? 'увімкнеться' : 'вимкнеться') : p.auto ? 'увімкнено' : 'вимкнено'}</span><span className="block text-body-sm text-on-surface-variant">{p.wait ? 'Щойно закриєте гру' : !p.auto ? 'Файли проєкту на місці, у гру не потрапляють' : own ? 'Нові файли вставляються самі' : 'З\'явиться, щойно додасте файл'}</span></span></Switch>
+          {inside ? <p className={`self-center text-body-sm ${status.phase === 'error' ? 'text-error' : status.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{own ? status.text : 'Тут стандартна зброя. Перетягніть сюди свою текстуру, .ytd, .ydr або ZIP.'}</p> : <Switch on={p.auto} set={(v) => void turn(v)} disabled={turning} label="Скін у грі"><span><span className="block font-label text-label-lg">Скін у грі: {turning ? 'змінюємо…' : p.wait ? (p.auto ? 'увімкнеться' : 'вимкнеться') : p.auto ? 'увімкнено' : 'вимкнено'}</span><span className="block text-body-sm text-on-surface-variant">{p.wait ? 'Щойно закриєте гру' : !p.auto ? 'Файли проєкту на місці, у гру не потрапляють' : own ? 'Нові файли вставляються самі' : 'З\'явиться, щойно додасте файл'}</span></span></Switch>}
           <label className="flex items-center gap-gutter-sm cursor-pointer"><input type="checkbox" className="check" checked={p.downloads} onChange={(e) => api.downloads(p.id, e.target.checked).then(reload).catch(fail)} />Забирати із «Завантажень»</label>
         </div>
         <div className="flex flex-wrap gap-gutter-sm">
           <button className="btn-2" onClick={() => api.openFolder(p.id).catch(fail)}><Icon n="folder" />Папка проєкту</button>
           <button className="btn-2" disabled={!own || adding} title={own ? 'Зберегти скін у бібліотеці, щоб вмикати його там і збирати паки' : 'Спершу додайте свій скін'} onClick={() => { setAdding(true); void toMods(p).finally(() => setAdding(false)); }}><Icon n="library" />{adding ? 'Додаємо…' : modOf(mods, p) ? 'Оновити в «Моїх модах»' : 'В «Мої моди»'}</button>
-          <button className="btn-2" onClick={() => setPack(true)}><Icon n="box" />Зібрати мод</button>
-          <button className="btn-1" onClick={pick}><Icon n="add" />Додати скін</button>
+          {inside ? <button className="btn-2" onClick={inside}>Відкрити окремо</button> : <button className="btn-2" onClick={() => setPack(true)}><Icon n="box" />Зібрати мод</button>}
+          <button className="btn-1" onClick={pick}><Icon n="add" />{own ? 'Вибрати інший скін' : 'Додати скін'}</button>
         </div>
+        {!inside && <Others me={'project:' + p.id} mods={mods} projects={projects} />}
       </section>
 
       <section className="grid lg:grid-cols-12 gap-gutter-lg">
@@ -164,7 +170,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
         </article>
       </section>
 
-      <section className="card flex flex-col gap-gutter-md p-gutter-lg">
+      {!inside && <section className="card flex flex-col gap-gutter-md p-gutter-lg">
         <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
           <div><h2 className="font-headline text-headline-md">Зміни в архіві гри</h2><p className="mono select-text" title={p.archive}>{shortPath(p.archive)}</p></div>
           <div className="flex gap-gutter-sm">
@@ -174,7 +180,7 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
         {running && !!view?.changes.length && <p className="text-body-sm text-warning">Щоб повернути файли, закрийте гру та OpenIV.</p>}
         {view?.changes.length ? <ol className="flex flex-col divide-y divide-outline-variant/40">{[...view.changes].reverse().slice(0, 6).map((c, i) => <li key={c.id} className="flex items-center justify-between gap-gutter-md py-gutter-sm"><span className="flex gap-gutter-md min-w-0"><span className="font-mono text-mono-sm text-primary pt-[3px]">{String(c.id).padStart(3, '0')}</span><span className="break-words min-w-0">{c.label}</span></span>{!i && <span className="mono shrink-0">Остання</span>}</li>)}</ol>
           : <p className="text-on-surface-variant">HUD+ ще нічого не змінював у цьому архіві.</p>}
-      </section>
+      </section>}
 
       {drop && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть, щоб додати в проєкт</p></div>}
       {zoom && <Modal title={role(zoom.name)} onClose={() => setZoom(null)}><div className="checker rounded-md flex justify-center p-gutter-sm"><img src={zoom.image} alt={zoom.name} className="max-h-[60vh] object-contain" /></div><p className="mono break-all select-text">{zoom.name}</p></Modal>}
@@ -194,6 +200,6 @@ export function ProjectScreen({ p, mods, toMods, status, author, running, reload
           <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setUndo(false)}>Скасувати</button><button className="btn-1" onClick={rollback}>Повернути все</button></div>
         </Modal>
       )}
-    </main>
+    </Box>
   );
 }

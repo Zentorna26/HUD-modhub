@@ -82,7 +82,7 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found, ready }:
       size = b.getSize(new THREE.Vector3());
       const c = b.getCenter(new THREE.Vector3());
       const t = Math.tan((cam.fov * Math.PI) / 360);
-      const d = Math.max(size.y / 2 / t, size.x / 2 / t / cam.aspect) * 1.12 + size.z / 2;
+      const d = Math.max(size.y / 2 / t, size.x / 2 / t / cam.aspect) * 1.12 + size.z / 2 + size.x * 0.1;
       ctl.target.copy(c);
       cam.position.set(c.x + d * 0.18, c.y + d * 0.12, c.z + d * 0.97);
       ctl.minDistance = d * 0.25;
@@ -101,7 +101,7 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found, ready }:
     if (shoot) shoot.current = () => {
       if (!group.children.length) return null;
       const [w, h, old] = [960, 414, cam.aspect];
-      const place = cam.position.clone();
+      const place = cam.position.clone(), limits = [ctl.minDistance, ctl.maxDistance];
       gl.setPixelRatio(1); gl.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); fit();
       cam.position.sub(ctl.target).multiplyScalar(1.14).add(ctl.target); frame();
       const c = document.createElement('canvas');
@@ -113,7 +113,9 @@ export function Preview({ id, rev, load: read, shoot, glow, hot, found, ready }:
       g.fillStyle = glow; g.fillRect(0, 0, w, h);
       g.drawImage(gl.domElement, 0, 0, w, h);
       if (halo.current && halo.current.style.display !== 'none') { g.globalCompositeOperation = 'screen'; g.filter = 'blur(10px)'; g.drawImage(halo.current, 0, 0, w, h); g.filter = 'none'; g.globalCompositeOperation = 'source-over'; }
-      gl.setPixelRatio(Math.min(devicePixelRatio, 2)); gl.setSize(el.clientWidth, el.clientHeight); cam.aspect = old; cam.updateProjectionMatrix(); cam.position.copy(place); ctl.update(); frame();
+      gl.setPixelRatio(Math.min(devicePixelRatio, 2)); gl.setSize(el.clientWidth, el.clientHeight); cam.aspect = old; cam.updateProjectionMatrix(); cam.position.copy(place);
+      // Межі наближення порахувалися для знімка, а він ширший за вікно.
+      [ctl.minDistance, ctl.maxDistance] = limits; ctl.update(); frame();
       return c.toDataURL('image/jpeg', 0.88);
     };
     return () => { three.current = null; if (shoot) shoot.current = null; shown.current = ''; ro.disconnect(); ctl.dispose(); clear(group); black.dispose(); pm.dispose(); gl.dispose(); gl.domElement.remove(); };

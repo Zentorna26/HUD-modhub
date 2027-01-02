@@ -7,25 +7,26 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, modOf, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Weapon, type Mod, type PackInfo } from './api';
+import { api, modOf, shortPath, weaponName, type Config, type Project, type Status, type Keys, type Update, type Mod, type PackInfo } from './api';
 import { BuildCard, BuildScreen, NewBuild, useBuilds } from './Build';
+import { Create } from './Create';
+import { Others } from './Others';
 import { Bundle, Catalog, ModPage, MyMods, PackPage, useInstall } from './Mods';
-import { flip, ProjectScreen } from './Project';
+import { flip, ProjectScreen, statusOf } from './Project';
 import { ReduxList, ReduxScreen, useReduxes } from './Redux';
-import { bySection, fullName } from './parts';
 import './style.css';
 import { Head, Icon, Logo, Modal, Switch, Ticks, wholeCard, useMaximized, WindowButtons } from './ui';
 import { version } from '../../src-tauri/tauri.conf.json';
 
-const IDLE: Status = { phase: 'idle', text: 'Стежимо за папкою', lines: [] };
 
 const NONE: Config['queue'] = [];
 const TOP = ['catalog', 'mods', 'reduxes', 'projects'];
 
 function App() {
+  const [filled, setFilled] = useState<string[]>([]);
   const [raw, setConfig] = useState<Config | null>(null);
   // Поки гра запущена, показуємо стан, який буде після виходу з неї.
-  const config = useMemo(() => raw && { ...raw, projects: raw.projects.map((p) => { const j = raw.queue.find((q) => q.kind === 'project' && q.id === p.id); return j ? { ...p, auto: j.action === 'on', wait: true } : p; }) }, [raw]);
+  const config = useMemo(() => raw && { ...raw, projects: raw.projects.map((q0) => { const p = { ...q0, own: filled.includes(q0.id) }; const j = raw.queue.find((q) => q.kind === 'project' && q.id === p.id); return j ? { ...p, auto: j.action === 'on', wait: true } : p; }) }, [raw, filled]);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [update, setUpdate] = useState<Update>({ phase: '', version: '', percent: 0, text: '' });
@@ -46,7 +47,7 @@ function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const max = useMaximized();
   const say = useCallback((m: string, bad = false) => { clearTimeout(timer.current); setToast({ m, bad }); timer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 3500); }, []);
-  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setRunning(b.running); setStatus(b.status); setUpdate(b.update); setKeys(b.keys); }).catch((e) => say(String(e), true)); }, [say]);
+  const reload = useCallback(() => { api.boot().then((b) => { setConfig(b.config); setFilled(b.filled); setRunning(b.running); setStatus(b.status); setUpdate(b.update); setKeys(b.keys); }).catch((e) => say(String(e), true)); }, [say]);
   const refresh = useCallback(() => {
     setCatBusy(true);
     api.catalog().then(setCat).catch((e) => say(String(e), true)).finally(() => setCatBusy(false));
@@ -61,7 +62,7 @@ function App() {
   const curRed = page.startsWith('redux:') ? red.list.find((r) => r.id === page.slice(6)) : undefined;
   useEffect(() => {
     reload();
-    const off = [listen<[string, Status]>('status', (e) => setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] }))), listen('projects', () => { reload(); api.mods().then(setMods).catch(() => {}); }), listen<[number, string[]]>('queue-done', (e) => { const [n, bad] = e.payload; say(bad.length ? `Не все вдалося застосувати: ${bad.slice(0, 3).join('; ')}` : `Гру закрито, застосовано змін: ${n}`, !!bad.length); }), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
+    const off = [listen<[string, Status]>('status', (e) => { setStatus((s) => ({ ...s, [e.payload[0]]: e.payload[1] })); if (e.payload[1].phase === 'applied' || e.payload[1].phase === 'waiting') reload(); }), listen('projects', () => { reload(); api.mods().then(setMods).catch(() => {}); }), listen<[number, string[]]>('queue-done', (e) => { const [n, bad] = e.payload; say(bad.length ? `Не все вдалося застосувати: ${bad.slice(0, 3).join('; ')}` : `Гру закрито, застосовано змін: ${n}`, !!bad.length); }), listen<boolean>('running', (e) => setRunning(e.payload)), listen<Update>('update', (e) => setUpdate(e.payload)), listen<Keys>('keys', (e) => setKeys(e.payload))];
     return () => off.forEach((o) => void o.then((f) => f()));
   }, [reload, say]);
   // Повертаємось туди, де гортали.
@@ -114,10 +115,10 @@ function App() {
           : pack ? <PackPage name={pack} info={cat.packs.find((p) => p.name === pack)} items={items.filter((m) => m.pack === pack)} inst={inst} running={running} open={openMod} back={back} />
           : page === 'mods' ? <MyMods packs={config.packs} reload={reload} projects={config.projects} author={config.author ?? ''} mods={mods} latest={cat.items} inst={inst} running={running} say={say} changed={refresh} open={openMod} catalog={() => setPage('catalog')} />
           : page === 'reduxes' ? <ReduxList red={red} running={running} open={(i) => setPage('redux:' + i)} />
-          : build ? <BuildScreen key={build.id} b={build} back={back} config={config} mods={mods} catalog={cat.items} running={running} say={say} changed={() => { reload(); refresh(); }} open={setPage} reduxes={() => setPage('reduxes')} gone={() => setTrail(['projects'])} />
+          : build ? <BuildScreen key={build.id} status={status} toMods={toMods} reload={reload} b={build} back={back} config={config} mods={mods} catalog={cat.items} running={running} say={say} changed={() => { reload(); refresh(); }} open={setPage} reduxes={() => setPage('reduxes')} gone={() => setTrail(['projects'])} />
           : curRed ? <ReduxScreen key={curRed.id} col={col} back={back} r={curRed} red={red} inst={inst} changed={refresh} running={running} say={say} project={(i) => { reload(); setPage(i); }} />
-          : mod ? <ModPage key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
-          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} mods={mods} toMods={toMods} back={back} p={cur} author={config.author ?? ''} status={status[cur.id] ?? (cur.auto ? IDLE : { phase: 'paused', text: 'Скін вимкнено', lines: [] })} running={running} reload={reload} say={say} />
+          : mod ? <ModPage mods={mods} projects={config.projects} key={mod.id} back={back} m={mod} inst={inst} running={running} say={say} changed={refresh} />
+          : page === 'settings' ? <Settings config={config} keys={keys} update={update} reload={reload} say={say} /> : cur ? <ProjectScreen key={cur.id} projects={config.projects} mods={mods} toMods={toMods} back={back} p={cur} author={config.author ?? ''} status={statusOf(status, cur)} running={running} reload={reload} say={say} />
           : <Projects config={config} status={status} go={setPage} make={() => setMaking(true)} reload={reload} say={say} mods={mods} catalog={cat.items} toMods={toMods} />}
         {!!config.queue.length && <section aria-label="Черга" className="sticky bottom-4 z-30 card !bg-surface-container-high !border-warning/50 flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-sm"><div className="min-w-0"><p className="font-label text-label-lg">Чекає на вихід із гри: {config.queue.length}</p><p className="text-body-sm text-on-surface-variant break-words">{config.queue.slice(0, 6).map((q) => `${q.name} (${q.kind === 'batch' ? (q.action === 'off' ? 'відкотити' : q.action === 'swap' ? 'змінити варіант' : 'поставити все') : q.kind === 'redux' ? (q.action === 'off' ? 'прибрати з гри' : 'встановити весь файл') : q.action === 'off' ? 'вимкнути' : q.action === 'remove' ? 'видалити' : 'увімкнути'})`).join(', ')}{config.queue.length > 6 ? ` та ще ${config.queue.length - 6}` : ''}. Якщо закриєте HUD+, зміни чекатимуть до його наступного запуску.</p></div><button className="btn-2 shrink-0" onClick={() => api.clearQueue().then(reload).catch((e) => say(String(e), true))}>Скасувати чергу</button></section>}
         <footer className="flex flex-wrap justify-between gap-gutter-md pt-gutter-md border-t border-outline-variant/40 text-on-surface-variant"><span className="font-mono text-mono-sm">HUD+ MODHUB · DESKTOP CLIENT · {version}</span><span className="text-body-sm">Перед кожною зміною HUD+ зберігає оригінальні дані</span></footer>
@@ -128,7 +129,7 @@ function App() {
       {red.dialog}
       {col.dialog}
       {red.hover && <div className="fixed inset-4 z-50 rounded-xl border-2 border-dashed border-primary bg-surface-dim/90 flex flex-col items-center justify-center gap-gutter-md pointer-events-none"><Icon n="upload" className="text-[48px] text-primary" /><p className="font-headline text-headline-lg">Відпустіть, і HUD+ усе розбере</p><p className="text-on-surface-variant">Редукс або ган-пак (папка, архів, .rpf) чи мод (.hudmod, .hudpack)</p></div>}
-      {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p.id); }} />}
+      {making && <Create config={config} onClose={() => setMaking(false)} done={(p) => { setMaking(false); reload(); setPage(p[0].id); }} />}
       {toast && <div role="status" className={`fixed ${config.queue.length ? 'bottom-32' : 'bottom-6'} right-6 z-50 max-w-lg flex items-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-lg bg-surface-container-high border glow ${toast.bad ? 'border-error/60' : 'border-primary/50'}`}><Icon n={toast.bad ? 'warning' : 'check'} className={toast.bad ? 'text-error' : 'text-primary'} /><span className="break-words min-w-0">{toast.m}</span></div>}
     </div>
   );
@@ -155,7 +156,8 @@ function Projects({ config, status, go, make, reload, say, mods, catalog, toMods
           <article key={p.id} {...wholeCard(() => go(p.id))} className="card flex flex-col justify-between gap-gutter-md p-gutter-lg cursor-pointer hover:border-primary/50 transition-colors">
             {pics[p.id] && <img src={pics[p.id]} alt="" className="w-full h-36 object-cover rounded-md border border-outline-variant/40" />}
             <div className="flex flex-col gap-gutter-xs"><span className="font-mono text-mono-sm text-primary">{weaponName(p.weapon).toUpperCase()}</span><h2 className="font-headline text-headline-md break-words">{p.name}</h2><span className="mono break-words" title={p.archive}>{shortPath(p.archive)}</span></div>
-            <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? (p.auto ? IDLE.text : 'Скін вимкнено')}</p>
+            <p className={`text-body-sm ${s?.phase === 'error' ? 'text-error' : s?.phase === 'waiting' ? 'text-warning' : 'text-on-surface-variant'}`}>{s?.text ?? statusOf(status, p).text}</p>
+            <Others me={'project:' + p.id} mods={mods} projects={config.projects} />{config.builds.some((b) => b.parts.includes('project:' + p.id)) && <p className="text-body-sm text-on-surface-variant break-words">У редуксі: {config.builds.filter((b) => b.parts.includes('project:' + p.id)).map((b) => `«${b.name}»`).join(', ')}</p>}
             <div className="flex items-center gap-gutter-sm pt-gutter-md border-t border-outline-variant/40"><Switch on={p.auto} disabled={!!busy} set={(v) => void turn(p, v)} label={`Скін ${p.name} у грі`}><span className={`text-body-sm ${p.auto ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.id ? 'Змінюємо…' : p.wait ? (p.auto ? 'Увімкнеться' : 'Вимкнеться') : p.auto ? 'Увімкнено' : 'Вимкнено'}</span></Switch><button className="btn-2 !px-2 ml-auto" disabled={!!busy} title={modOf(mods, p) ? 'Оновити в «Моїх модах»' : 'Додати в «Мої моди»'} aria-label={`${p.name}: ${modOf(mods, p) ? 'оновити в «Моїх модах»' : 'додати в «Мої моди»'}`} onClick={() => { setBusy('mod'); void toMods(p).finally(() => setBusy('')); }}><Icon n="library" /></button><button className="btn-2 !px-2" aria-label={`Прибрати ${p.name} зі списку`} onClick={() => setDrop(p)}><Icon n="delete" /></button><button className="btn-1 !text-label-sm" onClick={() => go(p.id)}>Відкрити</button></div>
           </article>); })}</section>
       ) : (
@@ -163,48 +165,6 @@ function Projects({ config, status, go, make, reload, say, mods, catalog, toMods
       )}
       {drop && <Modal title="Прибрати проєкт зі списку?" onClose={() => setDrop(null)}><p>Скін зникне з гри, а папка проєкту з вашими файлами залишиться на диску.</p><div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={() => setDrop(null)}>Скасувати</button><button className="btn-1" onClick={() => api.forget(drop.id).then(() => { setDrop(null); reload(); }).catch((e) => say(String(e), true))}>Прибрати</button></div></Modal>}
     </main>
-  );
-}
-
-function Create({ config, onClose, done }: { config: Config; onClose: () => void; done: (p: Project) => void }) {
-  const [list, setList] = useState<Weapon[]>([]);
-  const [locked, setLocked] = useState(0);
-  const [busy, setBusy] = useState('');
-  const [err, setErr] = useState('');
-  const [q, setQ] = useState('');
-  const [older, setOlder] = useState(false);
-  const [w, setW] = useState<Weapon | null>(null);
-  const [name, setName] = useState('');
-  const [sec, setSec] = useState('');
-  // Назва, яку підставили самі: її можна міняти разом зі зброєю.
-  const auto = useRef('');
-  const scan = useCallback(async (path: string) => {
-    setBusy('Шукаємо зброю в архівах гри…'); setErr(''); setW(null); setList([]);
-    try { const s = await api.scan(path); setList(s.weapons); setLocked(s.locked); } catch (e) { setErr(String(e)); }
-    setBusy('');
-  }, []);
-  useEffect(() => { void (async () => { const g = config.game ?? (await api.detectGame().catch(() => null)); if (g) await scan(g); })(); }, [config.game, scan]);
-  const pick = async () => { const f = await open({ filters: [{ name: 'Архів GTA V', extensions: ['rpf'] }] }); if (f) await scan(f); };
-  const make = async () => { if (!w) return; setBusy('Дістаємо стандартні файли…'); setErr(''); try { done(await api.create(name, w)); } catch (e) { setErr(String(e)); setBusy(''); } };
-  const all = bySection(list.filter((x) => x.skin && (older || x.main)), (x) => x.name);
-  const text = q.trim().toLowerCase();
-  // Пошук іде по всіх розділах, а без нього показуємо один.
-  const groups = all.map(([t, l]): [string, Weapon[]] => [t, l.filter((x) => !text || (x.name + fullName(x.name) + x.archive).toLowerCase().includes(text))]).filter(([t, l]) => l.length && (text || t === (sec || all[0][0])));
-  return (
-    <Modal title="Яку зброю переробляємо?" onClose={onClose}>
-      <div className="flex gap-gutter-sm"><div className="relative flex-1"><Icon n="search" className="absolute left-3 top-3 text-outline" /><input aria-label="Пошук зброї" className="field !pl-10" placeholder="Пошук, наприклад special carbine" value={q} onChange={(e) => setQ(e.target.value)} /></div><button className="btn-2 shrink-0" onClick={pick}><Icon n="folder" />Вибрати .rpf</button></div>
-      {!busy && all.length > 1 && !text && <div role="group" aria-label="Розділи" className="flex flex-wrap gap-gutter-xs">{all.map(([t, l], i) => { const on = sec ? sec === t : !i; return <button key={t} aria-pressed={on} onClick={() => setSec(t)} className={`btn px-gutter-md py-1 !rounded-full text-label-sm border ${on ? 'bg-primary-container border-primary/50 text-on-primary-container' : 'border-outline-variant/60 text-on-surface-variant hover:text-on-surface'}`}>{t} <span className="opacity-70">{l.length}</span></button>; })}</div>}
-      <div className="flex-1 min-h-[220px] max-h-[340px] overflow-auto flex flex-col gap-gutter-sm pr-gutter-xs">
-        {busy ? <p className="m-auto text-on-surface-variant">{busy}</p> : groups.map(([t, l]) => <section key={t} className="flex flex-col gap-gutter-xs">{!!text && <h3 className="mono">{t}</h3>}<div className="grid sm:grid-cols-2 gap-gutter-xs">{l.map((x) => { const on = x === w; return (
-          <button key={x.name + x.archive} aria-pressed={on} title={x.archive} onClick={() => { setW(x); if (auto.current === name) { auto.current = `Скін ${fullName(x.name)}`.slice(0, 60); setName(auto.current); } }} className={`flex flex-col px-gutter-md py-gutter-sm rounded-md border text-left min-w-0 ${on ? 'bg-primary-container/60 border-primary/60' : 'bg-surface-container-low/80 border-outline-variant/50 hover:border-primary/50'}`}><span className="font-label text-label-lg break-words">{fullName(x.name)}</span>{older && <span className="mono break-words">{x.main ? '' : 'старіший · '}{shortPath(x.archive)}</span>}</button>); })}</div></section>)}
-        {!busy && !groups.length && <p className="m-auto text-center text-on-surface-variant max-w-sm">{list.length ? 'Такої зброї не знайдено.' : 'Виберіть архів .rpf зі зброєю або вкажіть папку гри в налаштуваннях.'}</p>}
-      </div>
-      {!busy && list.some((x) => !x.main) && <label className="flex items-center gap-gutter-sm cursor-pointer text-body-sm text-on-surface-variant"><input type="checkbox" className="check" checked={older} onChange={(e) => setOlder(e.target.checked)} />Показати старіші архіви. Гра зазвичай бере зброю з найновішого, тож потрібні вони рідко.</label>}
-      {!!locked && !busy && <p className="text-body-sm text-on-surface-variant">Не вдалося прочитати архівів: {locked}. Якщо вашої зброї немає в списку, один раз збережіть її архів через OpenIV.</p>}
-      <label className="flex flex-col gap-gutter-xs font-label text-label-sm">Назва проєкту<input className="field" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
-      {err && <p role="alert" className="text-error break-words">{err}</p>}
-      <div className="flex justify-end gap-gutter-sm"><button className="btn-2" onClick={onClose}>Скасувати</button><button className="btn-1" disabled={!w || !name.trim() || !!busy} onClick={make}>Відкрити зброю</button></div>
-    </Modal>
   );
 }
 

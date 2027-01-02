@@ -5,6 +5,7 @@ import { api, category, CATEGORIES, mb, newer, weaponName, type Mod, type OwnPac
 import { bySection, fullName } from './parts';
 import { GlowPanel, useGlow } from './Glow';
 import { kindOfMod } from './kinds';
+import { Others } from './Others';
 import { Preview } from './Preview';
 import { Head, Icon, Modal, Tick, Ticks, type Back } from './ui';
 
@@ -156,7 +157,7 @@ export function Catalog({ items, packs, error, loading, inst, running, open: go,
   );
 }
 
-export function ModPage({ back, m, inst, running, say, changed }: { back: Back; m: Mod; inst: Inst; running: boolean; say: Say; changed: () => void }) {
+export function ModPage({ back, mods, projects, m, inst, running, say, changed }: { back: Back; mods: Mod[]; projects: Project[]; m: Mod; inst: Inst; running: boolean; say: Say; changed: () => void }) {
   const [show, setShow] = useState(!!m.installed && !m.places);
   const glow = useGlow('mod', m.id, !!m.installed, m.installed ?? '');
   const spots = Object.values(m.places ?? {}).map((p) => p.split('|'));
@@ -173,6 +174,7 @@ export function ModPage({ back, m, inst, running, say, changed }: { back: Back; 
           <article className="card relative flex flex-col gap-gutter-md p-gutter-lg !border-primary/50 glow"><Ticks />
             <h2 className="font-headline text-headline-md">{state(m) === 'new' ? 'Встановити в один клік' : state(m) === 'update' ? `Є версія ${m.version}` : 'Мод у вашій бібліотеці'}</h2>
             <p className="text-on-surface-variant">{running ? 'Гра запущена: зміни застосуються, щойно її закриєте.' : state(m) === 'new' ? '«Додати» лише збереже мод у «Моїх модах». Увімкнути його можна пізніше.' : 'Повернути оригінальні файли можна будь-коли.'}</p>
+            <Others me={'mod:' + m.id} mods={mods} projects={projects} />
             <div className="flex flex-wrap gap-gutter-sm"><InstallButton m={m} inst={inst} running={running} />{m.installed && !!m.wait && m.wait !== 'remove' && <button className="btn-2" onClick={() => api.toggleMod(m.id, !m.enabled).then(changed).catch((e) => say(String(e), true))}>Передумати</button>}{m.installed && m.enabled && !m.wait && <button className="btn-2" disabled={!!inst.busy} onClick={() => api.toggleMod(m.id, false).then(changed).catch((e) => say(String(e), true))}>Вимкнути</button>}</div>
           </article>
           <article className="card flex flex-col gap-gutter-md p-gutter-lg"><h2 className="font-headline text-headline-md">Про мод</h2>{m.description && <p className="whitespace-pre-line break-words">{m.description}</p>}
@@ -214,6 +216,7 @@ export function MyMods({ author, packs, reload, projects, mods, latest, inst, ru
         <label className="flex items-center gap-gutter-sm cursor-pointer w-36"><input type="checkbox" className="check" disabled={lock || m.wait === 'remove'} checked={m.enabled} onChange={(e) => { const on = e.target.checked; void act(() => api.toggleMod(m.id, on), later(`${m.name}: ${on ? 'увімкнено' : 'вимкнено'}`)); }} /><span className={m.wait ? 'text-warning' : m.enabled ? 'text-success' : 'text-outline'}>{m.wait ? `${m.wait === 'remove' ? 'Видалиться' : m.enabled ? 'Увімкнеться' : 'Вимкнеться'} після гри` : m.enabled ? 'Увімкнено' : 'Вимкнено'}</span></label>
         <button className="btn-2 !px-2 hover:!border-error hover:!text-error" disabled={lock} aria-label={`Видалити ${m.name}`} onClick={() => setDrop(m)}><Icon n="delete" /></button>
       </div>
+      <div className="w-full empty:hidden"><Others me={'mod:' + m.id} mods={mods} projects={projects} /></div>
     </div>); };
   return (
     <main className="flex flex-col gap-gutter-lg">

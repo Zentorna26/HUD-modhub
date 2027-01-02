@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "hudplus-modhub"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

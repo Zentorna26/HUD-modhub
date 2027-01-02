@@ -194,10 +194,11 @@ pub(crate) fn load_keys(app: &AppHandle) {
 }
 
 #[derive(Serialize)]
-struct Boot { keys: &'static str, update: update::Progress, config: Config, running: bool, status: HashMap<String, Status> }
+struct Boot { keys: &'static str, update: update::Progress, config: Config, running: bool, status: HashMap<String, Status>, /** Проєкти, у яких уже є власний скін. */ filled: Vec<String> }
 #[tauri::command(async)]
 fn boot(s: State<App>) -> Boot {
-    Boot { keys: *s.keys.lock().unwrap(), update: s.update.lock().unwrap().clone(), config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
+    let filled = s.config.lock().unwrap().projects.iter().filter(|p| hudplus::project::files(&p.dir).is_ok_and(|f| !f.is_empty())).map(|p| p.id.clone()).collect();
+    Boot { filled, keys: *s.keys.lock().unwrap(), update: s.update.lock().unwrap().clone(), config: s.config.lock().unwrap().clone(), running: game_running(), status: s.status.lock().unwrap().clone() }
 }
 #[tauri::command(async)]
 fn detect_game(app: AppHandle, s: State<App>) -> Res<Option<PathBuf>> {
@@ -215,30 +216,33 @@ fn scan_weapons(app: AppHandle, path: PathBuf) -> Res<scan::Scan> {
     say(scan::run(&path))
 }
 #[tauri::command(async)]
-fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, archive: PathBuf) -> Res<Project> {
-    say((|| {
-        let name = name.trim().to_string();
-        ensure!(!name.is_empty(), "вкажіть назву проєкту");
-        let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
-        let root = app.path().document_dir().or_else(|_| app.path().home_dir())?.join("HUD+ ModHub");
-        let mut dir = root.join(safe.trim_end_matches(['.', ' ']));
-        let mut n = 2;
-        while dir.exists() { dir = root.join(format!("{safe} {n}")); n += 1 }
-        let r = open(&archive)?;
-        let files = ytds(&r, &weapon)?;
-        ensure!(!files.is_empty(), "не знайдено текстур цієї зброї");
-        fs::create_dir_all(dir.join("з гри"))?;
-        let redux = redux::owner(&app, &s.config.lock().unwrap().clone(), &archive);
-        // Скін із редуксу переробляють на основі самого редуксу, решту починаємо зі стандартних файлів.
-        let plain: Vec<Ytd> = if redux.is_some() { vec![] } else { let _g = s.op.lock().unwrap(); standard::files(&app, &s, &weapon).and_then(|k| k.ytds()).unwrap_or_default() };
-        let from: Vec<&Ytd> = if plain.is_empty() { files.iter().map(|f| &f.1).collect() } else { plain.iter().collect() };
-        for y in from { save_textures(y, &dir.join("з гри"))? }
-        let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
-        let p = Project { id, name, weapon, archive, dir, auto: true, top: now(), downloads: true, glow: Default::default(), redux };
-        s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
-        s.set(&app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]);
-        Ok(p)
-    })())
+fn create_project(app: AppHandle, s: State<App>, name: String, weapon: String, archive: PathBuf, auto: Option<bool>) -> Res<Project> {
+    say(make_project(&app, &s, name, weapon, archive, auto.unwrap_or(true), |_| Ok(Default::default())))
+}
+/// `fill` кладе в нову папку готовий скін і повертає його силу світіння.
+fn make_project(app: &AppHandle, s: &App, name: String, weapon: String, archive: PathBuf, auto: bool, fill: impl FnOnce(&Path) -> Result<glow::Glow>) -> Result<Project> {
+    let name = name.trim().to_string();
+    ensure!(!name.is_empty(), "вкажіть назву проєкту");
+    let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let root = app.path().document_dir().or_else(|_| app.path().home_dir())?.join("HUD+ ModHub");
+    let mut dir = root.join(safe.trim_end_matches(['.', ' ']));
+    let mut n = 2;
+    while dir.exists() { dir = root.join(format!("{safe} {n}")); n += 1 }
+    let r = open(&archive)?;
+    let files = ytds(&r, &weapon)?;
+    ensure!(!files.is_empty(), "не знайдено текстур цієї зброї");
+    fs::create_dir_all(dir.join("з гри"))?;
+    let redux = redux::owner(app, &s.config.lock().unwrap().clone(), &archive);
+    // Скін із редуксу переробляють на основі самого редуксу, решту починаємо зі стандартних файлів.
+    let plain: Vec<Ytd> = if redux.is_some() { vec![] } else { let _g = s.op.lock().unwrap(); standard::files(app, s, &weapon).and_then(|k| k.ytds()).unwrap_or_default() };
+    let from: Vec<&Ytd> = if plain.is_empty() { files.iter().map(|f| &f.1).collect() } else { plain.iter().collect() };
+    for y in from { save_textures(y, &dir.join("з гри"))? }
+    let id = format!("{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis());
+    let glow = match fill(&dir) { Ok(g) => g, Err(e) => { let _ = fs::remove_dir_all(&dir); return Err(e) } };
+    let p = Project { id, name, weapon, archive, dir, auto, top: now(), downloads: true, glow, redux };
+    s.edit(|c| { c.projects.push(p.clone()); Ok(()) })?;
+    if auto { s.set(app, &p.id, "idle", "Чекаємо на першу текстуру", vec![]) }
+    Ok(p)
 }
 fn save_textures(y: &Ytd, dir: &Path) -> Result<()> {
     for t in &y.textures {
@@ -738,7 +742,7 @@ fn main() {
             std::thread::spawn(move || watch(h));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_rename, queue::queue_clear, section::redux_needs, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, section::redux_section, section::build_save, section::build_clashes, mods::project_mod, mods::pack_save, batch::batch_plan, batch::batch_install, batch::batch_undo, batch::batches, batch::batch_variants, batch::batch_swap, redux::redux_switch, mods::pack_forget, mods::project_cover, mods::project_covers, section::build_forget, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
+        .invoke_handler(tauri::generate_handler![boot, check_update, detect_game, set_game, scan_weapons, create_project, project_rename, queue::queue_clear, section::redux_needs, project_downloads, project_switch, forget_project, glow::glow_read, glow::glow_write, project_view, project_scene, add_files, standard::project_standard, standard::standard_scene, standard::standard_save, standard::project_drop, section::redux_section, section::build_save, section::build_clashes, mods::project_mod, mods::pack_save, batch::batch_plan, batch::batch_install, batch::batch_undo, batch::batches, batch::batch_variants, batch::batch_swap, mods::mod_project, redux::redux_switch, mods::pack_forget, mods::project_cover, mods::project_covers, section::build_forget, open_folder, rollback, mods::catalog, mods::mods, mods::mod_install, mods::mod_add, mods::mods_put, mods::mods_set, mods::mods_pack, mods::mod_toggle, mods::mod_remove, mods::mod_scene, mods::restore_game, mods::project_pack, redux::reduxes, redux::redux_add, redux::redux_target, redux::redux_install, redux::redux_uninstall, redux::redux_remove, redux::redux_index, redux::redux_textures, redux::redux_text, redux::redux_export, redux::redux_replace, redux::redux_changes, redux::redux_undo, redux::redux_scene, redux::redux_mod, redux::redux_project])
         .run(tauri::generate_context!())
         .expect("не вдалося запустити HUD+ ModHub");
 }

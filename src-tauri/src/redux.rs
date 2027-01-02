@@ -778,7 +778,7 @@ pub fn redux_mod(app: AppHandle, s: State<App>, id: String, archive: String, dir
 #[tauri::command(async)]
 pub fn redux_project(app: AppHandle, s: State<App>, id: String, archive: String, weapon: String, name: String) -> Res<crate::Project> {
     let a = say(place(&app, &s, &id).map(|f| inner(&f, &archive)))?;
-    crate::create_project(app, s, name, weapon, a)
+    crate::create_project(app, s, name, weapon, a, None)
 }
 /// Чи зробив цю зміну мод.
 pub fn by_mod(label: &str) -> bool { label.starts_with(MARK) }

@@ -1,8 +1,11 @@
 import { save } from '@tauri-apps/plugin-dialog';
 import { useEffect, useState } from 'react';
-import { api, mb, type Build, type Clash, type Config, type Mod, type PackInfo, type Project } from './api';
+import { api, mb, type Build, type Clash, type Config, type Mod, type PackInfo, type Project, type Status } from './api';
+import { Create } from './Create';
 import { KINDS, kindOfMod } from './kinds';
+import { Others } from './Others';
 import { fullName } from './parts';
+import { ProjectScreen, statusOf } from './Project';
 import { Head, Icon, Modal, Rename, Switch, Tick, wholeCard, type Back } from './ui';
 
 type Say = (m: string, bad?: boolean) => void;
@@ -64,9 +67,13 @@ export function BuildCard({ b, mods, catalog, projects, go }: { b: Build; mods: 
   );
 }
 
-export function BuildScreen({ b, back, config, mods, catalog, running, say, changed, open, reduxes, gone }: { b: Build; back: Back; config: Config; mods: Mod[]; catalog: Mod[]; running: boolean; say: Say; changed: () => void; open: (page: string) => void; reduxes: () => void; gone: () => void }) {
+export function BuildScreen({ b, status, toMods, reload, back, config, mods, catalog, running, say, changed, open, reduxes, gone }: { b: Build; status: Record<string, Status>; toMods: (p: Project) => Promise<void>; reload: () => void; back: Back; config: Config; mods: Mod[]; catalog: Mod[]; running: boolean; say: Say; changed: () => void; open: (page: string) => void; reduxes: () => void; gone: () => void }) {
   const [busy, setBusy] = useState('');
   const [add, setAdd] = useState(false);
+  const [guns, setGuns] = useState(false);
+  /** Проєкт, скін якого зараз міняють просто тут. */
+  const [edit, setEdit] = useState('');
+  const [pics, setPics] = useState<Record<string, string>>({});
   const [pack, setPack] = useState(false);
   const [drop, setDrop] = useState(false);
   const [naming, setNaming] = useState(false);
@@ -83,6 +90,16 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
   };
   const fetch = () => work('fetch', async () => { const r = await api.put(lost.map((p) => ({ id: p.mod!.id })), false); if (r.failed.length) throw r.failed.join('; '); return `Завантажено частин: ${r.done}`; });
   const lock = !!busy;
+  // Картинка оновлюється після перегляду в редакторі, тому перечитуємо її, коли редактор закрили.
+  useEffect(() => { api.covers().then(setPics).catch(() => {}); }, [edit, b.parts.length]);
+  /** Скін із мода стає власним проєктом на тому самому місці, і його можна міняти. */
+  const own = (p: Piece) => work(p.part, async () => {
+    const made = await api.modProject(p.mod!.id, `${p.mod!.name.slice(0, 44)} (мій)`, p.on);
+    await store(b.parts.map((x) => (x === p.part ? 'project:' + made.id : x)));
+    setEdit(made.id);
+    if (p.on) await turn([p], false);
+    return `${p.name}: тепер це ваш скін, міняйте що завгодно. Сам мод залишився в «Моїх модах»`;
+  });
   const later = (now: string, after: string) => (running ? `${after}, щойно закриєте гру` : now);
   const kinds = [GUNS, ...KINDS.map((k) => k.name)];
   const have = new Set(l.map((p) => p.kind)), none = kinds.filter((k) => !have.has(k));
@@ -99,7 +116,8 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
         <div className="flex flex-wrap gap-gutter-sm">
           <button className="btn-2" onClick={() => setNaming(true)}>Перейменувати</button>
           <button className="btn-2" disabled={!live.length || !!busy} onClick={() => setPack(true)}><Icon n="box" />Зібрати файл</button>
-          <button className={l.length ? 'btn-2' : 'btn-1'} disabled={!!busy} onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button>
+          <button className="btn-2" disabled={!!busy} onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button>
+          <button className={l.length ? 'btn-2' : 'btn-1'} disabled={!!busy} onClick={() => setGuns(true)}><Icon n="add" />Додати зброю</button>
           {!!on && <button className="btn-2" disabled={lock} onClick={() => void work('all', async () => { await turn(live.filter((p) => p.on), false); return later('Редукс вимкнено', 'Редукс вимкнеться'); })}>Вимкнути все</button>}
           {on < live.length && <button className="btn-1" disabled={lock} onClick={() => void work('all', async () => { await turn(live, true); return later('Редукс стоїть у грі', 'Редукс стане в гру'); })}><Icon n="download" />{busy === 'all' ? 'Ставимо…' : 'Поставити в гру'}</button>}
         </div></section>
@@ -110,10 +128,11 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
           <header className="flex items-center gap-gutter-sm pt-gutter-md"><h2 className="font-headline text-headline-md">{k}</h2><span className="mono">{g.length}</span></header>
           <ul className="flex flex-col divide-y divide-outline-variant/40">{g.map((p, i) => (
             <li key={p.part} className="flex flex-wrap items-center justify-between gap-gutter-md py-gutter-md">
-              <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" disabled={!!p.lost} onClick={() => open(p.project ? p.project.id : 'mod:' + p.mod!.id)}>
-                {p.mod?.cover ? <img src={p.mod.cover} alt="" className="w-20 h-12 object-cover rounded-sm border border-outline-variant/60 shrink-0" /> : <span className="w-20 h-12 flex items-center justify-center rounded-sm border border-outline-variant/60 bg-surface-container-lowest text-outline shrink-0"><Icon n={p.kind === GUNS ? 'box' : 'layers'} /></span>}
+              <button className="flex items-center gap-gutter-md text-left min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50" disabled={!!p.lost} onClick={() => (p.project ? setEdit((e) => (e === p.project!.id ? '' : p.project!.id)) : open('mod:' + p.mod!.id))}>
+                {p.mod?.cover || pics[p.project?.id ?? ''] ? <img src={p.mod?.cover ?? pics[p.project!.id]} alt="" className="w-20 h-12 object-cover rounded-sm border border-outline-variant/60 shrink-0" /> : <span className="w-20 h-12 flex items-center justify-center rounded-sm border border-outline-variant/60 bg-surface-container-lowest text-outline shrink-0"><Icon n={p.kind === GUNS ? 'box' : 'layers'} /></span>}
                 <span className="min-w-0"><span className="block font-headline text-title-md break-words">{p.name}</span><span className="mono break-words">{p.from}</span></span></button>
-              <span className="flex items-center gap-gutter-sm">
+              <span className="flex flex-wrap items-center gap-gutter-sm">
+                {p.project ? <button className="btn-2" aria-expanded={edit === p.project.id} onClick={() => setEdit(edit === p.project!.id ? '' : p.project!.id)}>{edit === p.project.id ? 'Сховати' : p.project.own ? 'Змінити скін' : 'Додати скін'}</button> : !p.lost && p.kind === GUNS && p.mod?.weapon && <button className="btn-2" disabled={lock} title="Зробити з нього власний скін і змінити просто тут" onClick={() => void own(p)}>Змінити скін</button>}
                 {p.lost ? <span className="text-body-sm text-warning">{p.lost === 'catalog' ? 'Не завантажено' : 'Немає на диску'}</span> : <Switch on={p.on} disabled={lock} label={`${p.name} у грі`} set={(v) => void work(p.part, () => turn(v ? l.filter((x) => x === p || (x.on && !x.project === !p.project)) : [p], v))}><span className={`w-20 text-body-sm ${p.on ? 'text-primary' : 'text-on-surface-variant'}`}>{busy === p.part ? 'Змінюємо…' : p.wait ? 'Після гри' : p.on ? 'Увімкнено' : 'Вимкнено'}</span></Switch>}
                 {g.length > 1 && <button className="btn-2 !px-2" disabled={!g[i + 1] || !g[i + 1].project !== !p.project || !!busy} title="Нижче: покласти поверх наступної" aria-label={`${p.name}: покласти поверх наступної`} onClick={() => move(p)}><Icon n="down" /></button>}
                 <button className="btn-2 !px-2" disabled={!!busy} title="Прибрати з цього редуксу" aria-label={`Прибрати ${p.name} з редуксу`} onClick={() => void work(p.part, async () => { if (p.on) await turn([p], false); await store(b.parts.filter((x) => x !== p.part)); return `${p.name}: прибрано з редуксу, файли залишилися в HUD+`; })}><Icon n="delete" /></button>
@@ -123,11 +142,14 @@ export function BuildScreen({ b, back, config, mods, catalog, running, say, chan
                   <summary className="cursor-pointer break-words">Спільні файли з «{x.name}»: {files.length}. {p.on && x.on ? <>Поверх лежить <b>{win === p ? 'ця частина' : `«${x.name}»`}</b>.</> : 'Поки ввімкнено не обидві, вони не заважають одна одній.'}</summary>
                   <p className="pt-gutter-xs font-mono text-mono-sm break-all select-text">{files.slice(0, 40).join(', ')}{files.length > 40 ? ` та ще ${files.length - 40}` : ''}</p>
                 </details>); })}
+              {!p.lost && <div className="w-full empty:hidden"><Others me={p.part} mods={mods} projects={config.projects} skip={b.parts} /></div>}
+              {p.project && edit === p.project.id && <div className="w-full rounded-lg border border-primary/40 bg-surface-dim/60 p-gutter-md"><ProjectScreen key={p.project.id} inside={() => open(p.project!.id)} p={p.project} projects={config.projects} mods={mods} toMods={toMods} status={statusOf(status, p.project)} author={config.author ?? ''} running={running} reload={reload} say={say} /></div>}
             </li>))}</ul>
         </section>); })}
-      {!l.length && <section className="card flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Icon n="layers" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть частини вашого редуксу</h2><p className="text-on-surface-variant max-w-lg text-balance">Відкрийте будь-який редукс або ган-пак і натисніть «В мій редукс» біля зброї чи розділу. Моди з каталогу та свої скіни додаються кнопкою нижче.</p><div className="flex flex-wrap justify-center gap-gutter-sm"><button className="btn-2" onClick={reduxes}><Icon n="layers" />До редуксів</button><button className="btn-1" onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button></div></section>}
+      {!l.length && <section className="card flex flex-col items-center gap-gutter-md py-section px-gutter-lg text-center"><Icon n="layers" className="text-[36px] text-primary" /><h2 className="font-headline text-headline-lg">Тут будуть частини вашого редуксу</h2><p className="text-on-surface-variant max-w-lg text-balance">«Додати зброю» бере стандартну зброю з гри, а її скін ви зміните просто тут. Готове беріть із редуксів кнопкою «В мій редукс» або з модів кнопкою «Додати частину».</p><div className="flex flex-wrap justify-center gap-gutter-sm"><button className="btn-2" onClick={reduxes}><Icon n="layers" />До редуксів</button><button className="btn-2" onClick={() => setAdd(true)}><Icon n="add" />Додати частину</button><button className="btn-1" onClick={() => setGuns(true)}><Icon n="add" />Додати зброю</button></div></section>}
       {!!l.length && !!none.length && <section className="card flex flex-col gap-gutter-sm p-gutter-lg"><h2 className="font-headline text-title-md">Залишиться з вашої гри</h2><p className="text-body-sm text-on-surface-variant">Докачувати це не треба: гра візьме власні файли. Щоб змінити розділ, знайдіть його в якомусь редуксі й додайте сюди.</p><div className="flex flex-wrap gap-gutter-sm">{none.map((k) => <span key={k} className="px-gutter-md py-1 rounded-full border border-outline-variant/60 text-body-sm text-on-surface-variant">{k}</span>)}</div><div><button className="btn-2" onClick={reduxes}><Icon n="layers" />До редуксів</button></div></section>}
       <div><button className="btn-2 hover:!border-error hover:!text-error" disabled={!!busy} onClick={() => setDrop(true)}><Icon n="delete" />Видалити цей редукс</button></div>
+      {guns && <Create config={config} many={(w) => `${fullName(w)} (${b.name})`.slice(0, 60).trim()} auto={!l.length || !!on} onClose={() => setGuns(false)} done={(made, err) => { setGuns(false); setEdit(made[0].id); void work('guns', async () => { await store([...b.parts, ...made.map((p) => 'project:' + p.id)]); if (err) throw `Додано зброї: ${made.length}. Далі не вийшло: ${err}`; return `Додано зброї: ${made.length}`; }); }} />}
       {add && <AddParts b={b} mods={mods} catalog={catalog} projects={config.projects} say={say} reduxes={reduxes} onClose={() => setAdd(false)} done={() => { setAdd(false); changed(); }} />}
       {pack && <PackBuild b={b} list={live} author={config.author ?? ''} onClose={() => setPack(false)} done={(m) => { setPack(false); say(m); }} />}
       {naming && <Rename title="Перейменувати редукс" name={b.name} onClose={() => setNaming(false)} done={(n) => { setNaming(false); void work('name', async () => { await api.saveBuild({ ...b, name: n }); }); }} />}

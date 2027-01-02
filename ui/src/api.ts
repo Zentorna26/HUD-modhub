@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 export type Phase = 'idle' | 'waiting' | 'working' | 'applied' | 'error' | 'paused';
 export type Status = { phase: Phase; text: string; lines: string[] };
-export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean; /** Стан зміниться після виходу з гри. */ wait?: boolean };
+export type Project = { id: string; name: string; weapon: string; archive: string; dir: string; auto: boolean; downloads: boolean; /** Новіший лежить поверх. */ top: number; /** У проєкті вже є власний скін. */ own?: boolean; /** Стан зміниться після виходу з гри. */ wait?: boolean };
 export type Update = { phase: '' | 'checking' | 'none' | 'download' | 'install' | 'error' | 'offline'; version: string; percent: number; text: string };
 export type Config = { game: string | null; projects: Project[]; builds: Build[]; packs: OwnPack[]; queue: Job[]; author: string | null };
 /** Власний редукс: частини «mod:id» та «project:id» по порядку, нижча лежить поверх. */
@@ -39,12 +39,14 @@ export type Change = { id: number; label: string };
 export type Scene = { parts: { model: { meshes: Mesh[] }; at: [number, number, number] }[]; textures: Record<string, string>; notes: string[] };
 
 export const api = {
-  boot: () => invoke<{ keys: Keys; update: Update; config: Config; running: boolean; status: Record<string, Status> }>('boot'),
+  boot: () => invoke<{ keys: Keys; update: Update; config: Config; running: boolean; status: Record<string, Status>; filled: string[] }>('boot'),
   checkUpdate: () => invoke<void>('check_update'),
   detectGame: () => invoke<string | null>('detect_game'),
   setGame: (path: string) => invoke<void>('set_game', { path }),
   scan: (path: string) => invoke<{ weapons: Weapon[]; locked: number }>('scan_weapons', { path }),
-  create: (name: string, w: Weapon) => invoke<Project>('create_project', { name, weapon: w.name, archive: w.archive }),
+  create: (name: string, w: Weapon, auto = true) => invoke<Project>('create_project', { name, weapon: w.name, archive: w.archive, auto }),
+  /** Проєкт на основі скіна з «Моїх модів». */
+  modProject: (id: string, name: string, auto: boolean) => invoke<Project>('mod_project', { id, name, auto }),
   downloads: (id: string, on: boolean) => invoke<void>('project_downloads', { id, on }),
   switch: (id: string, on: boolean) => invoke<{ left: string[]; stuck: boolean; queued: boolean }>('project_switch', { id, on }),
   forget: (id: string) => invoke<void>('forget_project', { id }),

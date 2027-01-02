@@ -573,6 +573,23 @@ pub fn project_pack(app: AppHandle, s: State<App>, id: String, draft: Draft, to:
     })())
 }
 /// Незмінна частина опису мода, зібраного з проєкту. Однаковий id у наступних версіях, щоб гравці отримували оновлення, а не другий мод.
+/// Власний проєкт на основі скіна з «Моїх модів»: його файли можна міняти, а сам мод лишається як був.
+#[tauri::command(async)]
+pub fn mod_project(app: AppHandle, s: State<App>, id: String, name: String, auto: bool) -> Res<crate::Project> {
+    say((|| {
+        crate::load_keys(&app);
+        let c = s.config.lock().unwrap().clone();
+        let m = c.mods.iter().find(|m| m.manifest.id == id).context("мод не знайдено")?.clone();
+        ensure!(m.manifest.places.is_empty() && !m.manifest.weapon.is_empty(), "так можна міняти лише скіни зброї");
+        let list = files(&app, &id)?;
+        ensure!(!list.is_empty(), "у моді немає файлів скіна");
+        let at = if m.archive.is_file() { m.archive.clone() } else { locate(&c, &m.manifest, &list, &mut None)? };
+        crate::make_project(&app, &s, name, m.manifest.weapon.clone(), at, auto, |dir| {
+            for f in &list { fs::copy(f, dir.join(f.file_name().context("немає назви файлу")?))?; }
+            Ok(m.glow.clone())
+        })
+    })())
+}
 fn identity(c: &Config, p: &crate::Project) -> Manifest {
     let slug: String = p.weapon.trim_start_matches("w_").replace('_', "-");
     Manifest {
